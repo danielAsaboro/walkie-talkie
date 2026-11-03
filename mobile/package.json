@@ -1,0 +1,49 @@
+{
+  "name": "walkie-talkie-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib",
+    "bundle": "npm run sync && bare-pack --host ios-arm64 --host ios-arm64-simulator --host ios-x64-simulator --linked --out ./src/worklet.bundle.js ./worklet/main.js && npm run link",
+    "ios": "npm run bundle && expo run:ios",
+    "ios:device": "npm run bundle && expo run:ios --device",
+    "link": "bare-link --preset ios --out node_modules/react-native-bare-kit/ios/addons worklet/main.js"
+  },
+  "dependencies": {
+    "b4a": "^1.9.0",
+    "bare-events": "^2.8.3",
+    "bare-path": "^3.1.2",
+    "compact-encoding": "^3.5.2",
+    "corestore": "^7.16.1",
+    "expo": "~55.0.23",
+    "expo-asset": "~55.0.20",
+    "expo-audio": "~55.0.18",
+    "expo-clipboard": "~55.0.17",
+    "expo-file-system": "~55.0.26",
+    "expo-status-bar": "~55.0.6",
+    "framed-stream": "^1.0.1",
+    "hyperbee": "^2.27.3",
+    "hypercore-crypto": "^3.7.0",
+    "hypercore-id-encoding": "^1.3.0",
+    "hyperswarm": "^4.17.2",
+    "protomux": "^3.13.0",
+    "react": "19.2.0",
+    "react-native": "0.83.6",
+    "react-native-bare-kit": "^0.16.0",
+    "react-native-safe-area-context": "~5.6.2",
+    "ready-resource": "^1.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.10",
+    "bare-link": "^4.1.0",
+    "bare-pack": "^2.0.0",
+    "typescript": "~5.9.2"
+  },
+  "imports": {
+    "events": {
+      "bare": "bare-events",
+      "default": "events"
+    }
+  }
+}

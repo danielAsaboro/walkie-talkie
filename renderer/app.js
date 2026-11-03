@@ -81,11 +81,24 @@ function onAudioMessage(message) {
   if (message.type === 'live-start') livePlayer.start(message.note)
   if (message.type === 'live-chunk') livePlayer.push(message.id, message.data)
   if (message.type === 'live-end') livePlayer.end(message.id)
+  if (message.type === 'arrived') autoplay(message.note)
   if (message.type === 'audio') {
     const resolve = pendingAudio.get(message.id)
     pendingAudio.delete(message.id)
     if (resolve) resolve(message)
   }
+}
+
+// A note that landed whole (from the iPad) plays the moment it arrives
+let autoplaying = Promise.resolve()
+function autoplay(note) {
+  autoplaying = autoplaying
+    .then(async () => {
+      const { mime, data } = await fetchAudio(note.id)
+      await playBytes(mime, data)
+      send({ type: 'heard', id: note.id })
+    })
+    .catch((err) => console.error(err))
 }
 
 function fetchAudio(id) {

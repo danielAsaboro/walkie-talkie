@@ -321,6 +321,10 @@ class Room extends ReadyResource {
     if (member.live === block.note) {
       member.live = -1
       this.emit('live-end', noteId)
+    } else if (!self && seq === member.core.length - 1 && Date.now() - block.time < LIVE_WINDOW) {
+      // Recorded in one go (the iPad records a whole note, then appends it),
+      // so it could not stream. It just landed, though: play it now.
+      this.emit('arrived', note)
     }
     this.emit('note', note)
   }

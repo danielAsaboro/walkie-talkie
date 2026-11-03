@@ -28,15 +28,15 @@ renderer (Preact + htm, no build)        workers/main.js (Bare)
                                          Hyperswarm topic = hash(invite)
 ```
 
-| Piece | Where | What it teaches |
-| --- | --- | --- |
-| Invite | `Room.create()` | A random 32-byte key. Topic, encryption key and storage namespace are all derived from it with `crypto.namespace` |
-| Voice log | `room.local` | Single-writer Hypercore. Blocks are `PROFILE`, `CHUNK` (~250ms audio) and `END`, encoded with compact-encoding in `workers/lib/messages.js` |
-| Encryption | `_voiceLog()` | Hypercore 11 block encryption, `encryption: { key }`. A peer without the invite relays ciphertext |
-| Key exchange | `_attach()` / `_onkeys()` | Corestore never announces which cores exist, so peers gossip voice log keys over a Protomux channel next to Hypercore's own |
-| Store-and-forward | `_read()` | Every member `download({ start: 0, end: -1 })`s every log, so anyone can serve anyone's notes |
-| Live vs missed | `_apply()` | A note is live only when its first chunk arrives while we're caught up with that log; a backlog sync is a missed note |
-| Local view | `index` Hyperbee | Notes, heard flags and per-log cursors, so restarts don't replay everything |
+| Piece             | Where                     | What it teaches                                                                                                                             |
+| ----------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Invite            | `Room.create()`           | A random 32-byte key. Topic, encryption key and storage namespace are all derived from it with `crypto.namespace`                           |
+| Voice log         | `room.local`              | Single-writer Hypercore. Blocks are `PROFILE`, `CHUNK` (~250ms audio) and `END`, encoded with compact-encoding in `workers/lib/messages.js` |
+| Encryption        | `_voiceLog()`             | Hypercore 11 block encryption, `encryption: { key }`. A peer without the invite relays ciphertext                                           |
+| Key exchange      | `_attach()` / `_onkeys()` | Corestore never announces which cores exist, so peers gossip voice log keys over a Protomux channel next to Hypercore's own                 |
+| Store-and-forward | `_read()`                 | Every member `download({ start: 0, end: -1 })`s every log, so anyone can serve anyone's notes                                               |
+| Live vs missed    | `_apply()`                | A note is live only when its first chunk arrives while we're caught up with that log; a backlog sync is a missed note                       |
+| Local view        | `index` Hyperbee          | Notes, heard flags and per-log cursors, so restarts don't replay everything                                                                 |
 
 ## Known limits
 

@@ -25,6 +25,22 @@ test('members hear each other live', async (t) => {
   t.ok(note.heard, 'a note played live counts as heard')
 })
 
+test('a note recorded in one go plays as soon as it lands', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  const b = await peer(t, testnet, invite, 'Bayo')
+  await connected(a.room, b.room)
+
+  const arrived = once(b.room, 'arrived')
+  await talk(a.room, ['whole', 'note'])
+
+  const note = await arrived
+  t.is(note.name, 'Ada')
+  t.is(note.parts, 2)
+})
+
 test('a note reaches a member who joined after its author left', async (t) => {
   const testnet = await createTestnet(3, t.teardown)
   const invite = Room.create()

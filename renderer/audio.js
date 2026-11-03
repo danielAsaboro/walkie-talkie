@@ -1,6 +1,9 @@
 import { send } from './worker.js'
 
-const MIME = 'audio/webm;codecs=opus'
+// AAC in MP4 first: the iPad can play it, and it cannot play WebM.
+const MIME = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find((type) =>
+  window.MediaRecorder.isTypeSupported(type)
+)
 const TIMESLICE = 250
 
 export function toBase64(bytes) {
@@ -53,7 +56,7 @@ export class Recorder {
 
     this.recorder = recorder
     this.startedAt = Date.now()
-    await send({ type: 'talk-start', mime: MIME })
+    await send({ type: 'talk-start', mime: recorder.mimeType || MIME })
     recorder.start(TIMESLICE)
   }
 

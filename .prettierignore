@@ -1,1 +1,5 @@
 out
+mobile/node_modules
+mobile/ios
+mobile/src/worklet.bundle.js
+mobile/worklet/lib
