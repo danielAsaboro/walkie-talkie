@@ -195,7 +195,46 @@ const chidi = [
   ]
 ]
 
-export const steps = { ada, bayo, chidi }[new URLSearchParams(location.search).get('role')]
+// The Mac side of a Mac and iPad test: the iPad is driven by hand (or the
+// simulator tools) and joins with the invite this role writes out
+const mac = [
+  ['Mac onboards as Ada', () => onboard('Ada')],
+  [
+    'Ada creates "Site crew" for the iPad',
+    async () => {
+      await click('.blank .btn', 'New channel')
+      await type('.sheet input', 'Site crew')
+      await click('.sheet .btn.primary', 'Create channel')
+      await see('Site crew is ready', 15000)
+      const invite = $('.invite code').innerText.replace(/\s/g, '')
+      await click('.sheet .btn', 'Done')
+      return { publish: { invite } }
+    }
+  ],
+  ['The iPad joins and comes in reach', () => see('1 of 1 in reach', 300000)],
+  [
+    'Ada talks to the iPad',
+    async () => {
+      await talk(2500)
+      await see('Delivered to 1', 60000)
+      return { publish: { macTalked: true } }
+    }
+  ],
+  [
+    "Ada hears the iPad's reply",
+    async () => {
+      const note = await until(
+        () => $('.note:not(.mine) .play:not([disabled])'),
+        "the iPad's note",
+        300000
+      )
+      note.click()
+      await until(() => $('.note:not(.mine) .wave i.played'), 'playback progress', 20000)
+    }
+  ]
+]
+
+export const steps = { ada, bayo, chidi, mac }[new URLSearchParams(location.search).get('role')]
 
 const pageErrors = []
 window.addEventListener('error', (e) => pageErrors.push(e.message))
