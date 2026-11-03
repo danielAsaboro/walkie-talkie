@@ -1,4 +1,12 @@
-const { app, BrowserWindow, ipcMain, session, shell, systemPreferences } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  nativeTheme,
+  session,
+  shell,
+  systemPreferences
+} = require('electron')
 const os = require('os')
 const path = require('path')
 const PearRuntime = require('pear-runtime')
@@ -181,6 +189,9 @@ async function createWindow() {
 async function captureStates(win, dir) {
   const fs = require('fs')
   fs.mkdirSync(dir, { recursive: true })
+  // WT_THEME=light|dark and WT_SIZE=<w>x<h> vary the review pass
+  if (process.env.WT_THEME) nativeTheme.themeSource = process.env.WT_THEME
+  if (process.env.WT_SIZE) win.setSize(...process.env.WT_SIZE.split('x').map(Number))
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const run = (js) => win.webContents.executeJavaScript(js)
   const shots = JSON.parse(await run('JSON.stringify(window.__captures)'))

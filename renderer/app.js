@@ -94,6 +94,10 @@ function App() {
     return () => clearTimeout(t)
   }, [toast])
 
+  // A new scenario (or a fresh start) closes whatever sheet was open
+  const scene = state && state.scene
+  useEffect(() => setSheet(null), [scene])
+
   if (state === null) return null
 
   let screen
@@ -106,6 +110,8 @@ function App() {
     ${screen}
     ${
       sheet &&
+      state.profile &&
+      !state.crashed &&
       html`<${Sheet} kind=${sheet} state=${state} close=${() => setSheet(null)} say=${say} />`
     }
     ${toast && html`<div class=${'toast ' + toast.tone} key=${toast.id}>${toast.text}</div>`}
@@ -272,6 +278,7 @@ function Shell({ state, openSheet, say }) {
               mic=${state.mic}
               openSheet=${openSheet}
               say=${say}
+              demo=${state.demo === 'recording'}
             />`
           : html`<${NoChannels} openSheet=${openSheet} />`
       }
@@ -344,7 +351,7 @@ function statusText(ch) {
   return `${online} of ${ch.members.length} in reach`
 }
 
-function Channel({ channel, mic, openSheet, say }) {
+function Channel({ channel, mic, openSheet, say, demo }) {
   const list = useRef(null)
   const current = usePlayer()
   const live = channel.notes.find((n) => n.status === 'live')
@@ -427,7 +434,7 @@ function Channel({ channel, mic, openSheet, say }) {
       </button>`
     }
 
-    <${Dock} channel=${channel} mic=${mic} live=${live} say=${say} />
+    <${Dock} channel=${channel} mic=${mic} live=${live} say=${say} demo=${demo} />
   </div>`
 }
 
@@ -505,11 +512,23 @@ function Delivery({ note }) {
 
 // The radio face: the one rich object on the screen
 
-function Dock({ channel, mic, live, say }) {
+function Dock({ channel, mic, live, say, demo }) {
   const [phase, setPhase] = useState('idle')
   const [level, setLevel] = useState(0)
   const [elapsed, setElapsed] = useState(0)
   const holding = useRef(false)
+
+  // The review scenario fakes a held key with a moving level
+  useEffect(() => {
+    if (!demo) return
+    setPhase('recording')
+    const startedAt = Date.now()
+    const t = setInterval(() => {
+      setElapsed(Date.now() - startedAt + 4200)
+      setLevel(0.35 + Math.abs(Math.sin(Date.now() / 180)) * 0.5)
+    }, 60)
+    return () => clearInterval(t)
+  }, [demo])
 
   const start = useCallback(async () => {
     if (holding.current || live) return
@@ -899,6 +918,7 @@ window.__captures = [
   ['09-channel-searching', s('channel-searching'), 600],
   ['10-channel-offline', s('channel-offline'), 600],
   ['11-mic-denied', s('mic-denied'), 600],
+  ['11b-recording', s('recording'), 900],
   ['12-sheet-create', s('channel-live') + ';' + click('.side-action'), 900],
   [
     '13-sheet-join-error',

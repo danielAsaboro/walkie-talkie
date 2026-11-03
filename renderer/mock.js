@@ -270,10 +270,13 @@ export const SCENARIOS = [
   ['channel-searching', 'Channel, looking for peers'],
   ['channel-offline', 'Channel, offline with queue'],
   ['peer-talking', 'Someone is talking'],
+  ['recording', 'Recording'],
   ['mic-denied', 'Microphone denied'],
   ['update-ready', 'Update ready'],
   ['crashed', 'Backend stopped']
 ]
+
+let scene = 0
 
 export function scenario(name) {
   for (const t of timers) clearTimeout(t)
@@ -301,6 +304,7 @@ export function scenario(name) {
       notes: [note(PEERS[3], 600), note('self', 30, { status: 'queued' })]
     })
 
+  scene++
   switch (name) {
     case 'loading':
       state = blank()
@@ -373,6 +377,19 @@ export function scenario(name) {
       }
       break
     }
+    case 'recording': {
+      const ch = site()
+      state = {
+        ...blank(),
+        booting: false,
+        profile,
+        mic: 'granted',
+        demo: 'recording',
+        channels: [ch, family()],
+        activeId: ch.id
+      }
+      break
+    }
     case 'crashed':
       state = { ...blank(), booting: false, crashed: true }
       break
@@ -392,5 +409,6 @@ export function scenario(name) {
       schedulePeerTalk()
     }
   }
+  state = { ...state, scene }
   emit()
 }
