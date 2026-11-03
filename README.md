@@ -1,0 +1,52 @@
+# Walkie Talkie
+
+Push-to-talk for teams on bad networks. When peers are connected you hear each other live. When the link drops, every voice note is kept in a Hypercore and reaches the others the next time any two members meet, even if the person who recorded it is gone by then.
+
+Built on the official [hello-pear-electron](https://github.com/holepunchto/hello-pear-electron) template: Electron for the window, a Bare worker for everything peer-to-peer.
+
+## Run it
+
+```sh
+npm run install:mac   # once
+npm start             # first window
+npm run start:b       # second window, separate storage, same Mac
+npm test              # store-and-forward tests on a local DHT testnet
+```
+
+In the first window pick a name and press **New channel**, then **Copy invite**. In the second, paste the invite and **Join**. Hold the button (or Space) to talk.
+
+To see store-and-forward: talk in window A, quit A, start a third instance with `npm start -- --no-updates --storage /tmp/walkie-talkie/c` and join. B hands over A's note.
+
+## How it works
+
+```
+renderer (Preact + htm, no build)        workers/main.js (Bare)
+  MediaRecorder, 250ms opus slices  ──▶   Room
+  MediaSource live playback        ◀──     ├─ voice log: Hypercore, one per member, encrypted
+                                           ├─ index: local Hyperbee (notes, members, read cursors)
+                                           └─ members channel: Protomux message on each connection
+                                         Hyperswarm topic = hash(invite)
+```
+
+| Piece | Where | What it teaches |
+| --- | --- | --- |
+| Invite | `Room.create()` | A random 32-byte key. Topic, encryption key and storage namespace are all derived from it with `crypto.namespace` |
+| Voice log | `room.local` | Single-writer Hypercore. Blocks are `PROFILE`, `CHUNK` (~250ms audio) and `END`, encoded with compact-encoding in `workers/lib/messages.js` |
+| Encryption | `_voiceLog()` | Hypercore 11 block encryption, `encryption: { key }`. A peer without the invite relays ciphertext |
+| Key exchange | `_attach()` / `_onkeys()` | Corestore never announces which cores exist, so peers gossip voice log keys over a Protomux channel next to Hypercore's own |
+| Store-and-forward | `_read()` | Every member `download({ start: 0, end: -1 })`s every log, so anyone can serve anyone's notes |
+| Live vs missed | `_apply()` | A note is live only when its first chunk arrives while we're caught up with that log; a backlog sync is a missed note |
+| Local view | `index` Hyperbee | Notes, heard flags and per-log cursors, so restarts don't replay everything |
+
+## Known limits
+
+- Anyone holding the invite can join and read; there is no removal. Rotating means making a new channel.
+- Live detection also checks the sender's clock (5s window), so badly skewed clocks show live notes as missed.
+- Every member stores every note forever. Pruning old audio (`core.clear`) is the next step.
+- `npm start` runs with updates off. `npm run package` and `make` need a real key in `package.json#upgrade` from `pear touch`.
+
+## Next steps
+
+1. Blind peer seeding so notes survive when every member is offline at once (`blind-peering`).
+2. Pairing new members with `blind-pairing` instead of passing around the raw invite.
+3. Autobase for shared channel state (renames, kicks) with multiple writers.

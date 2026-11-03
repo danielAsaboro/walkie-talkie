@@ -1,0 +1,117 @@
+const test = require('brittle')
+const Corestore = require('corestore')
+const Hyperswarm = require('hyperswarm')
+const createTestnet = require('hyperdht/testnet')
+const b4a = require('b4a')
+const Room = require('../workers/lib/room')
+
+test('members hear each other live', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  const b = await peer(t, testnet, invite, 'Bayo')
+  await connected(a.room, b.room)
+
+  const live = once(b.room, 'live-start')
+  const ended = waitForNote(b.room, (note) => note.ended && note.name === 'Ada')
+
+  await talk(a.room, ['one', 'two', 'three'], { pace: 250 })
+
+  const start = await live
+  t.is(start.name, 'Ada')
+  const note = await ended
+  t.is(note.parts, 3)
+  t.ok(note.heard, 'a note played live counts as heard')
+})
+
+test('a note reaches a member who joined after its author left', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  const b = await peer(t, testnet, invite, 'Bayo')
+  await connected(a.room, b.room)
+
+  const relayed = waitForNote(b.room, (note) => note.ended && note.name === 'Ada')
+  await talk(a.room, ['while', 'you', 'were', 'out'])
+  const original = await relayed
+
+  // Ada goes offline. Only Bayo has her note now.
+  await a.close()
+
+  const c = await peer(t, testnet, invite, 'Chidi')
+  const missed = await waitForNote(c.room, (note) => note.id === original.id && note.ended)
+
+  t.is(missed.name, 'Ada')
+  t.absent(missed.heard, 'a note that arrived late is unheard')
+
+  const { data } = await c.room.audio(missed.id)
+  t.is(b4a.toString(data), 'whileyouwereout')
+})
+
+test('outsiders cannot read the voice log', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  await talk(a.room, ['secret'])
+
+  const raw = await a.room.local.get(1, { decrypt: false, raw: true })
+  t.absent(b4a.includes(raw, 'secret'), 'blocks are encrypted with the room key')
+})
+
+async function peer(t, testnet, invite, name) {
+  const store = new Corestore(await t.tmp())
+  const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap })
+  swarm.on('connection', (conn) => store.replicate(conn))
+  const room = new Room(store, swarm, { invite, name })
+  await room.ready()
+
+  let closed = false
+  async function close() {
+    if (closed) return
+    closed = true
+    await room.close()
+    await swarm.destroy()
+    await store.close()
+  }
+  t.teardown(close, { order: 0 })
+  return { room, close }
+}
+
+// `pace` spaces the chunks out the way a real recorder does, every 250ms
+async function talk(room, parts, { pace = 0 } = {}) {
+  room.startTalking('text/plain')
+  for (const part of parts) {
+    room.talk(b4a.from(part))
+    if (pace) await new Promise((resolve) => setTimeout(resolve, pace))
+  }
+  await room.stopTalking(parts.length * 250)
+}
+
+function connected(...rooms) {
+  return Promise.all(
+    rooms.map((room) => (room.peers > 0 ? null : waitFor(room, 'peers', (n) => n > 0)))
+  )
+}
+
+function once(emitter, name) {
+  return new Promise((resolve) => emitter.once(name, resolve))
+}
+
+function waitFor(emitter, name, fn) {
+  return new Promise((resolve) => {
+    emitter.on(name, function onevent(value) {
+      if (!fn(value)) return
+      emitter.removeListener(name, onevent)
+      resolve(value)
+    })
+  })
+}
+
+async function waitForNote(room, fn) {
+  const waiting = waitFor(room, 'note', fn)
+  for (const note of await room.notes()) if (fn(note)) return note
+  return waiting
+}
