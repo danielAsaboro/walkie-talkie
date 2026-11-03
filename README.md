@@ -4,6 +4,17 @@ Push-to-talk for teams on bad networks. When peers are connected you hear each o
 
 Built on the official [hello-pear-electron](https://github.com/holepunchto/hello-pear-electron) template: Electron for the window, a Bare worker for everything peer-to-peer.
 
+## Design phase
+
+The interface currently runs on a mock backend (`renderer/mock.js`) so every screen and state can be reviewed before the P2P wiring. Press Cmd+Shift+D in the app to jump between states, or open one directly:
+
+```sh
+WT_SCENARIO=channel-live npm start
+WT_CAPTURE=design/screens npm start -- --storage /tmp/walkie-talkie/capture   # screenshot every state
+```
+
+Direction, references, icon and screenshots live in `design/`.
+
 ## Run it
 
 ```sh

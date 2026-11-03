@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, systemPreferences } = require('electron')
+const { app, BrowserWindow, ipcMain, session, shell, systemPreferences } = require('electron')
 const os = require('os')
 const path = require('path')
 const PearRuntime = require('pear-runtime')
@@ -136,11 +136,16 @@ function getWorker(specifier) {
 
 async function createWindow() {
   const win = new BrowserWindow({
-    width: 420,
+    width: 1080,
     height: 720,
-    minWidth: 360,
-    minHeight: 520,
+    minWidth: 420,
+    minHeight: 560,
     title: appName,
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 18, y: 20 },
+    vibrancy: 'sidebar',
+    visualEffectState: 'followWindow',
+    backgroundColor: '#00000000',
     webPreferences: {
       autoplayPolicy: 'no-user-gesture-required',
       preload: path.join(__dirname, '..', 'electron', 'preload.js'),
@@ -165,7 +170,27 @@ async function createWindow() {
     return
   }
 
-  await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+  // WT_SCENARIO=<name> opens the mock in that state (see renderer/mock.js)
+  const query = process.env.WT_SCENARIO ? { scenario: process.env.WT_SCENARIO } : {}
+  await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query })
+
+  // WT_CAPTURE=<dir> screenshots every mock scenario, for design review
+  if (process.env.WT_CAPTURE) captureStates(win, process.env.WT_CAPTURE)
+}
+
+async function captureStates(win, dir) {
+  const fs = require('fs')
+  fs.mkdirSync(dir, { recursive: true })
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const run = (js) => win.webContents.executeJavaScript(js)
+  const shots = JSON.parse(await run('JSON.stringify(window.__captures)'))
+  for (const [name, js, delay] of shots) {
+    await run(js)
+    await wait(delay)
+    const image = await win.webContents.capturePage()
+    fs.writeFileSync(path.join(dir, name + '.png'), image.toPNG())
+  }
+  app.quit()
 }
 
 ipcMain.handle('pear:applyUpdate', () => {
@@ -185,6 +210,9 @@ ipcMain.handle('pear:applyUpdate', () => {
     pipe.write('pear:applyUpdate')
   })
 })
+ipcMain.handle('app:openMicSettings', () =>
+  shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone')
+)
 ipcMain.handle('pear:startWorker', (evt, filename) => {
   getWorker(filename)
   return true
