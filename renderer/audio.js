@@ -74,10 +74,13 @@ export class Recorder {
     if (recorder === null) return Promise.resolve(null)
     this.recorder = null
     cancelAnimationFrame(this.frame)
+    const duration = Date.now() - this.startedAt
 
     return new Promise((resolve) => {
-      recorder.onstop = () => {
-        const duration = Date.now() - this.startedAt
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
         const blob = new Blob(this.chunks, { type: recorder.mimeType || MIME })
         resolve({
           duration,
@@ -86,7 +89,11 @@ export class Recorder {
           mime: blob.type
         })
       }
-      recorder.stop()
+      recorder.onstop = finish
+      // Chromium can drop the stop event when the window is hidden; don't hang
+      setTimeout(finish, 1500)
+      if (recorder.state !== 'inactive') recorder.stop()
+      else finish()
     })
   }
 }

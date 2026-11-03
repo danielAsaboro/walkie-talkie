@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('bridge', {
   applyUpdate: () => ipcRenderer.invoke('pear:applyUpdate'),
   appAfterUpdate: () => ipcRenderer.invoke('app:afterUpdate'),
   openMicSettings: () => ipcRenderer.invoke('app:openMicSettings'),
+  writeClipboard: (text) => ipcRenderer.invoke('app:writeClipboard', text),
+  readClipboard: () => ipcRenderer.invoke('app:readClipboard'),
   startWorker: (specifier) => ipcRenderer.invoke('pear:startWorker', specifier),
   onWorkerStdout: (specifier, listener) => {
     const wrap = (evt, data) => listener(toBuffer(data))

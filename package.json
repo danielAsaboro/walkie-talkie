@@ -23,7 +23,8 @@
     "postinstall:mac": "npm run postinstall:all && npm run install:macos-alias && npm run install:fs-xattr",
     "install:electron": "node node_modules/electron/install.js",
     "install:macos-alias": "cd node_modules/macos-alias && node-gyp rebuild",
-    "install:fs-xattr": "cd node_modules/fs-xattr && node-gyp rebuild"
+    "install:fs-xattr": "cd node_modules/fs-xattr && node-gyp rebuild",
+    "e2e": "WT_E2E=test/e2e electron-forge start -- --no-updates --storage /tmp/walkie-talkie/e2e"
   },
   "dependencies": {
     "b4a": "^1.9.0",

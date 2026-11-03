@@ -165,7 +165,7 @@ export const backend = {
 
   async start() {
     await wait(900)
-    scenario(new URLSearchParams(location.search).get('scenario') || 'first-run')
+    scenario(new URLSearchParams(globalThis.location?.search || '').get('scenario') || 'first-run')
   },
 
   async finishOnboarding(name) {

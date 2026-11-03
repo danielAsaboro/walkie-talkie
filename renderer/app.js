@@ -517,6 +517,7 @@ function Dock({ channel, mic, live, say, demo }) {
   const [level, setLevel] = useState(0)
   const [elapsed, setElapsed] = useState(0)
   const holding = useRef(false)
+  const starting = useRef(null)
 
   // The review scenario fakes a held key with a moving level
   useEffect(() => {
@@ -540,10 +541,11 @@ function Dock({ channel, mic, live, say, demo }) {
     stopPlayback()
     setPhase('recording')
     try {
-      await recorder.start((l, ms) => {
+      starting.current = recorder.start((l, ms) => {
         setLevel(l)
         setElapsed(ms)
       })
+      await starting.current
     } catch {
       holding.current = false
       setPhase('idle')
@@ -554,6 +556,8 @@ function Dock({ channel, mic, live, say, demo }) {
   const stop = useCallback(async () => {
     if (!holding.current) return
     holding.current = false
+    // Released before the microphone opened: wait for it, then stop
+    await starting.current?.catch(() => {})
     const result = await recorder.stop()
     setLevel(0)
     setElapsed(0)
@@ -568,7 +572,7 @@ function Dock({ channel, mic, live, say, demo }) {
 
   useEffect(() => {
     const down = (e) => {
-      if (e.code !== 'Space' || e.repeat || e.target.closest('input, textarea, button')) return
+      if (e.code !== 'Space' || e.repeat || e.target.closest?.('input, textarea, button')) return
       e.preventDefault()
       start()
     }
@@ -756,7 +760,7 @@ function JoinSheet({ close }) {
   }
 
   async function paste() {
-    setCode((await navigator.clipboard.readText()).trim())
+    setCode((await readClipboard()).trim())
     setError(null)
   }
 
@@ -789,7 +793,7 @@ function JoinSheet({ close }) {
 function InviteCode({ code, say }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
-    await navigator.clipboard.writeText(code)
+    await writeClipboard(code)
     setCopied(true)
     say('Invite copied')
     setTimeout(() => setCopied(false), 1600)
@@ -889,6 +893,19 @@ function DevPanel({ close }) {
         html`<button class="dev-row" onClick=${() => backend.scenario(id)}>${label}</button>`
     )}
   </div>`
+}
+
+// Electron's clipboard works whether or not the window has focus
+function writeClipboard(text) {
+  return window.bridge?.writeClipboard
+    ? window.bridge.writeClipboard(text)
+    : navigator.clipboard.writeText(text)
+}
+
+function readClipboard() {
+  return window.bridge?.readClipboard
+    ? window.bridge.readClipboard()
+    : navigator.clipboard.readText()
 }
 
 function formatDuration(ms) {

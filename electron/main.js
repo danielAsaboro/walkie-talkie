@@ -1,6 +1,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
   nativeTheme,
   session,
@@ -157,7 +158,7 @@ async function createWindow() {
     webPreferences: {
       autoplayPolicy: 'no-user-gesture-required',
       // the review pass runs in a hidden window; keep its timers at full speed
-      backgroundThrottling: !process.env.WT_CAPTURE,
+      backgroundThrottling: !process.env.WT_CAPTURE && !process.env.WT_E2E,
       preload: path.join(__dirname, '..', 'electron', 'preload.js'),
       sandbox: true,
       nodeIntegration: false,
@@ -186,6 +187,35 @@ async function createWindow() {
 
   // WT_CAPTURE=<dir> screenshots every mock scenario, for design review
   if (process.env.WT_CAPTURE) captureStates(win, process.env.WT_CAPTURE)
+  // WT_E2E=<dir> clicks through the whole app (renderer/e2e.js)
+  if (process.env.WT_E2E) runEndToEnd(win, process.env.WT_E2E)
+}
+
+async function runEndToEnd(win, dir) {
+  const fs = require('fs')
+  fs.mkdirSync(dir, { recursive: true })
+  const run = (js) => win.webContents.executeJavaScript(js)
+  await run("import('./e2e.js').then((m) => { window.__e2e = m })")
+  const count = await run('window.__e2e.steps.length')
+  const results = []
+  for (let i = 0; i < count; i++) {
+    const result = await run(`window.__e2e.runStep(${i})`)
+    const file = String(i + 1).padStart(2, '0') + '.png'
+    try {
+      const image = await win.webContents.capturePage()
+      fs.writeFileSync(path.join(dir, file), image.toPNG())
+    } catch (err) {
+      console.log(`# screenshot ${file} failed: ${err.message}`)
+    }
+    results.push({ ...result, screenshot: file })
+    console.log(
+      `${result.ok ? 'ok' : 'not ok'} ${i + 1} - ${result.name}${result.error ? ' # ' + result.error : ''}`
+    )
+  }
+  fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify(results, null, 2))
+  const failed = results.filter((r) => !r.ok).length
+  console.log(`# ${count - failed}/${count} passed`)
+  app.exit(failed ? 1 : 0)
 }
 
 async function captureStates(win, dir) {
@@ -226,6 +256,8 @@ ipcMain.handle('pear:applyUpdate', () => {
 ipcMain.handle('app:openMicSettings', () =>
   shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone')
 )
+ipcMain.handle('app:writeClipboard', (evt, text) => clipboard.writeText(String(text)))
+ipcMain.handle('app:readClipboard', () => clipboard.readText())
 ipcMain.handle('pear:startWorker', (evt, filename) => {
   getWorker(filename)
   return true
