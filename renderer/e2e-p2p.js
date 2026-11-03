@@ -1,0 +1,178 @@
+// Two real app instances talking over Hyperswarm, no mock. `npm run e2e:p2p`
+// starts Ada and Bayo with separate storage; they swap the invite through a
+// shared file that electron/main.js exposes as window.__shared.
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const $ = (sel) => document.querySelector(sel)
+const $$ = (sel) => [...document.querySelectorAll(sel)]
+const text = () => document.body.innerText
+
+async function until(fn, what, ms = 8000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    const value = fn()
+    if (value) return value
+    await sleep(100)
+  }
+  throw new Error('Timed out waiting for ' + what)
+}
+
+const byText = (sel, label) => $$(sel).find((el) => el.innerText.trim().includes(label))
+
+async function click(sel, label) {
+  const el = await until(() => (label ? byText(sel, label) : $(sel)), `${sel} "${label || ''}"`)
+  el.click()
+  await sleep(200)
+}
+
+async function type(sel, value) {
+  const el = await until(() => $(sel), sel)
+  const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  set.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  await sleep(100)
+}
+
+const see = (label, ms) => until(() => text().includes(label), `"${label}"`, ms)
+const shared = (key, ms = 60000) =>
+  until(() => window.__shared && window.__shared[key], `shared ${key}`, ms)
+
+async function onboard(name) {
+  await see('Talk to your crew', 15000)
+  await click('.btn', 'Get started')
+  await type('.step input', name)
+  await click('.btn', 'Continue')
+  await click('.btn', 'Allow microphone')
+  await until(
+    () => byText('.btn', 'Open Walkie Talkie') || byText('.btn', 'Continue without it'),
+    'mic answer',
+    15000
+  )
+  ;(byText('.btn', 'Open Walkie Talkie') || byText('.btn', 'Continue without it')).click()
+  await see('No channels yet', 8000)
+}
+
+async function talk(ms) {
+  const key = await until(() => $('.radio-dock .key'), 'talk key')
+  const fire = (type) =>
+    key.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 1 }))
+  fire('pointerdown')
+  await until(() => $('.radio-dock.pressed'), 'recording', 8000)
+  await sleep(ms)
+  fire('pointerup')
+}
+
+const ada = [
+  ['Ada onboards', () => onboard('Ada')],
+  [
+    'Ada creates "Site crew" and shares the invite',
+    async () => {
+      await click('.blank .btn', 'New channel')
+      await type('.sheet input', 'Site crew')
+      await click('.sheet .btn.primary', 'Create channel')
+      await see('Site crew is ready', 15000)
+      const invite = $('.invite code').innerText.replace(/\s/g, '')
+      await click('.sheet .btn', 'Done')
+      return { publish: { invite } }
+    }
+  ],
+  [
+    'Ada sees Bayo join and come in reach',
+    async () => {
+      await see('1 of 1 in reach', 90000)
+    }
+  ],
+  [
+    'Ada talks for two seconds',
+    async () => {
+      await talk(2000)
+      await until(() => $$('.note.mine').length > 0, 'own note', 8000)
+      return { publish: { adaTalked: true } }
+    }
+  ],
+  ['Ada sees her note delivered', () => see('Delivered to 1', 30000)],
+  [
+    'Ada hears Bayo reply',
+    async () => {
+      await shared('bayoTalked', 90000)
+      await until(() => $$('.note:not(.mine)').length > 0, "Bayo's note", 30000)
+      await see('Bayo', 5000)
+    }
+  ]
+]
+
+const bayo = [
+  ['Bayo onboards', () => onboard('Bayo')],
+  [
+    'Bayo joins with the invite',
+    async () => {
+      const invite = await shared('invite')
+      await click('.blank .btn', 'Join with invite')
+      await type('.sheet input', invite)
+      await click('.sheet .btn.primary', 'Join')
+      await until(() => !$('.sheet'), 'join to finish', 15000)
+    }
+  ],
+  [
+    'Bayo learns the channel name and that Ada is in reach',
+    async () => {
+      await see('Site crew', 90000)
+      await see('1 of 1 in reach', 90000)
+    }
+  ],
+  [
+    "Bayo receives Ada's note",
+    async () => {
+      await shared('adaTalked', 90000)
+      await until(() => $$('.note:not(.mine)').length > 0, "Ada's note", 30000)
+      await see('Ada', 5000)
+    }
+  ],
+  [
+    "Bayo plays Ada's note",
+    async () => {
+      const button = await until(
+        () => $('.note:not(.mine) .play:not([disabled])'),
+        'play button',
+        15000
+      )
+      button.click()
+      await until(() => $('.note:not(.mine) .wave i.played'), 'playback progress', 15000)
+    }
+  ],
+  [
+    'Bayo replies',
+    async () => {
+      await talk(1500)
+      await until(() => $$('.note.mine').length > 0, 'own note', 8000)
+      return { publish: { bayoTalked: true } }
+    }
+  ]
+]
+
+export const steps = new URLSearchParams(location.search).get('role') === 'bayo' ? bayo : ada
+
+const pageErrors = []
+window.addEventListener('error', (e) => pageErrors.push(e.message))
+window.addEventListener('unhandledrejection', (e) => pageErrors.push(String(e.reason)))
+
+export async function runStep(i) {
+  const [name, fn] = steps[i]
+  const started = Date.now()
+  let error = null
+  let publish = null
+  try {
+    const out = await fn()
+    publish = out && out.publish
+  } catch (err) {
+    error = err.message
+  }
+  return {
+    name,
+    ok: error === null,
+    error,
+    publish,
+    ms: Date.now() - started,
+    pageErrors: pageErrors.splice(0)
+  }
+}

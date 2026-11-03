@@ -199,7 +199,7 @@ export const steps = [
       await sleep(1200)
       press(keyEl, 'pointerup')
       await until(() => $$('.note.mine').length > before, 'own note in the timeline', 4000)
-      await see('Heard by', 3000)
+      await see('Delivered to', 3000)
     }
   ],
   [

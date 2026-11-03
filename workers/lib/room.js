@@ -23,6 +23,10 @@ class Room extends ReadyResource {
     return id.encode(crypto.randomBytes(32))
   }
 
+  static normalize(invite) {
+    return id.encode(id.decode(invite))
+  }
+
   static isInvite(invite) {
     try {
       return id.decode(invite).byteLength === 32
@@ -72,7 +76,9 @@ class Room extends ReadyResource {
   // Members whose own device is connected to us right now
   get online() {
     const keys = new Set()
-    for (const channel of this.channels) if (channel.paired && channel.remote) keys.add(channel.remote)
+    for (const channel of this.channels) {
+      if (channel.paired && channel.remote) keys.add(channel.remote)
+    }
     return keys
   }
 
@@ -120,10 +126,22 @@ class Room extends ReadyResource {
 
     // Flip from "looking for peers" to "offline" if nobody turns up
     this._searchTimer = setTimeout(() => this.emit('peers', this.peers), SEARCH_WINDOW + 100)
+
+    // Hyperswarm looks a topic up once, then about every 15 minutes. A peer
+    // that announced just after our lookup would stay invisible that long, so
+    // while nobody is connected, look again every few seconds.
+    this._lookups = 0
+    this._lookup = setInterval(() => {
+      if (this.peers > 0) return
+      this._lookups++
+      if (this._lookups > 12 && this._lookups % 6 !== 0) return // then every 30s
+      this.discovery.refresh({ client: true, server: true }).catch(() => {})
+    }, 5000)
   }
 
   async _close() {
     clearTimeout(this._searchTimer)
+    clearInterval(this._lookup)
     clearTimeout(this._delivery)
     this.swarm.removeListener('connection', this._onconnection)
     if (this.discovery) await this.swarm.leave(this.topic)
@@ -224,11 +242,15 @@ class Room extends ReadyResource {
 
   // Fields that depend on who is connected right now, added when read
   _decorate(note) {
-    if (!note.self) return note
+    if (!note.self) return { ...note, status: note.ended ? 'done' : 'live' }
     const end = note.start + note.parts + 1
     let deliveredTo = 0
     for (const peer of this.local.peers) if (peer.remoteContiguousLength >= end) deliveredTo++
-    const status = !note.ended ? 'sending' : deliveredTo === 0 && note.deliveredTo === 0 ? 'queued' : 'done'
+    const status = !note.ended
+      ? 'sending'
+      : deliveredTo === 0 && note.deliveredTo === 0
+        ? 'queued'
+        : 'done'
     return { ...note, deliveredTo: Math.max(deliveredTo, note.deliveredTo || 0), status }
   }
 
@@ -242,7 +264,10 @@ class Room extends ReadyResource {
         if (!note.self || !note.ended) continue
         const stored = await this._note(note.id)
         if (note.deliveredTo > (stored.deliveredTo || 0)) {
-          await this.index.put(noteKey(note.from, note.start), { ...stored, deliveredTo: note.deliveredTo })
+          await this.index.put(noteKey(note.from, note.start), {
+            ...stored,
+            deliveredTo: note.deliveredTo
+          })
           this.emit('note', note)
         }
       }
@@ -421,7 +446,8 @@ class Room extends ReadyResource {
     if (note === null) return
     note.parts = block.parts
     note.duration = block.duration
-    note.waveform = block.waveform && block.waveform.byteLength ? [...block.waveform].map((v) => v / 255) : []
+    note.waveform =
+      block.waveform && block.waveform.byteLength ? [...block.waveform].map((v) => v / 255) : []
     note.ended = true
     note.name = member.name
     await this.index.put(noteKey(from, block.note), note)

@@ -24,7 +24,9 @@
     "install:electron": "node node_modules/electron/install.js",
     "install:macos-alias": "cd node_modules/macos-alias && node-gyp rebuild",
     "install:fs-xattr": "cd node_modules/fs-xattr && node-gyp rebuild",
-    "e2e": "WT_E2E=test/e2e electron-forge start -- --no-updates --storage /tmp/walkie-talkie/e2e"
+    "e2e": "WT_E2E=test/e2e electron-forge start -- --no-updates --storage /tmp/walkie-talkie/e2e",
+    "start:mock": "WT_MOCK=1 electron-forge start -- --no-updates",
+    "e2e:p2p": "node test/e2e-p2p.js"
   },
   "dependencies": {
     "b4a": "^1.9.0",

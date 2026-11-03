@@ -1,5 +1,8 @@
-// AAC in MP4 first: the iPad can play it, and it cannot play WebM.
-const MIME = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus'].find((type) =>
+import { fromBase64 } from './bytes.js'
+
+// Opus in WebM: Chromium's MediaRecorder emits no MP4 slices while recording,
+// which a streaming note depends on. MP4 stays as a fallback.
+const MIME = ['audio/webm;codecs=opus', 'audio/mp4'].find((type) =>
   window.MediaRecorder.isTypeSupported(type)
 )
 
@@ -32,7 +35,8 @@ export class Recorder {
     this.frame = 0
   }
 
-  async start(onlevel) {
+  // `ondata(bytes, mime)` receives each 250ms slice as it is recorded, in order
+  async start(onlevel, ondata = null) {
     if (this.recorder) return
     if (this.stream === null) {
       this.stream = await navigator.mediaDevices.getUserMedia({
@@ -63,7 +67,16 @@ export class Recorder {
       mimeType: MIME,
       audioBitsPerSecond: 32000
     })
-    this.recorder.ondataavailable = (e) => e.data.size > 0 && this.chunks.push(e.data)
+    let sending = Promise.resolve()
+    const mime = this.recorder.mimeType || MIME
+    this.recorder.ondataavailable = (e) => {
+      if (e.data.size === 0) return
+      this.chunks.push(e.data)
+      if (ondata) {
+        sending = sending.then(async () => ondata(new Uint8Array(await e.data.arrayBuffer()), mime))
+      }
+    }
+    this.sending = () => sending
     this.startedAt = Date.now()
     this.recorder.start(250)
     tick()
@@ -83,6 +96,7 @@ export class Recorder {
         finished = true
         const blob = new Blob(this.chunks, { type: recorder.mimeType || MIME })
         resolve({
+          sent: this.sending(),
           duration,
           waveform: bucket(this.samples, 48),
           url: URL.createObjectURL(blob),
@@ -114,8 +128,24 @@ function bucket(samples, n) {
 // Plays a note and reports progress from 0 to 1. Notes recorded here have a
 // real URL; the mock's peers are voiced by a soft synthesised murmur that
 // follows their waveform.
-export function playNote(note, onprogress) {
-  return note.url ? playUrl(note.url, onprogress) : playMurmur(note, onprogress)
+// `load` fetches the note's audio from the backend when it has no URL yet
+export function playNote(note, onprogress, load = null) {
+  if (note.url) return playUrl(note.url, onprogress)
+  if (!load) return playMurmur(note, onprogress)
+  let inner = null
+  let stopped = false
+  const done = load().then((url) => {
+    if (stopped) return
+    inner = playUrl(url, onprogress)
+    return inner.done
+  })
+  return {
+    done: done.catch(() => {}),
+    stop() {
+      stopped = true
+      if (inner) inner.stop()
+    }
+  }
 }
 
 function playUrl(url, onprogress) {
@@ -178,5 +208,62 @@ function playMurmur(note, onprogress) {
     stop() {
       osc.stop()
     }
+  }
+}
+
+// Plays a note while it is still being recorded, by feeding each chunk into a
+// MediaSource as it arrives from the network
+export class LivePlayer {
+  constructor() {
+    this.notes = new Map()
+  }
+
+  start(note) {
+    const type = note.mime.includes('codecs')
+      ? note.mime
+      : note.mime === 'audio/mp4'
+        ? 'audio/mp4; codecs="mp4a.40.2"'
+        : note.mime
+    if (!window.MediaSource || !window.MediaSource.isTypeSupported(type)) return
+    const source = new window.MediaSource()
+    const audio = new Audio(URL.createObjectURL(source))
+    const live = { source, audio, buffer: null, queue: [], ended: false }
+
+    source.addEventListener('sourceopen', () => {
+      live.buffer = source.addSourceBuffer(type)
+      live.buffer.addEventListener('updateend', () => this._flush(live))
+      this._flush(live)
+    })
+    audio.addEventListener('ended', () => URL.revokeObjectURL(audio.src))
+    audio.play().catch(() => {})
+    this.notes.set(note.id, live)
+  }
+
+  push(id, data) {
+    const live = this.notes.get(id)
+    if (!live) return
+    live.queue.push(fromBase64(data))
+    this._flush(live)
+  }
+
+  end(id) {
+    const live = this.notes.get(id)
+    if (!live) return
+    live.ended = true
+    this.notes.delete(id)
+    this._flush(live)
+  }
+
+  _flush(live) {
+    if (live.buffer === null || live.buffer.updating) return
+    if (live.queue.length > 0) {
+      try {
+        live.buffer.appendBuffer(live.queue.shift())
+      } catch {
+        live.queue = []
+      }
+      return
+    }
+    if (live.ended && live.source.readyState === 'open') live.source.endOfStream()
   }
 }

@@ -182,7 +182,19 @@ async function createWindow() {
   }
 
   // WT_SCENARIO=<name> opens the mock in that state (see renderer/mock.js)
-  const query = process.env.WT_SCENARIO ? { scenario: process.env.WT_SCENARIO } : {}
+  // WT_MOCK=1 (implied by the review and test modes) swaps in renderer/mock.js
+  const query = {}
+  if (process.env.WT_SCENARIO) query.scenario = process.env.WT_SCENARIO
+  const script = process.env.WT_E2E_SCRIPT || 'e2e.js'
+  if (
+    process.env.WT_MOCK ||
+    process.env.WT_SCENARIO ||
+    process.env.WT_CAPTURE ||
+    (process.env.WT_E2E && script === 'e2e.js')
+  ) {
+    query.mock = '1'
+  }
+  if (process.env.WT_E2E_ROLE) query.role = process.env.WT_E2E_ROLE
   await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query })
 
   // WT_CAPTURE=<dir> screenshots every mock scenario, for design review
@@ -195,11 +207,30 @@ async function runEndToEnd(win, dir) {
   const fs = require('fs')
   fs.mkdirSync(dir, { recursive: true })
   const run = (js) => win.webContents.executeJavaScript(js)
-  await run("import('./e2e.js').then((m) => { window.__e2e = m })")
+  const script = process.env.WT_E2E_SCRIPT || 'e2e.js'
+  // WT_E2E_SHARED=<file> lets two instances hand each other values (an invite)
+  const sharedFile = process.env.WT_E2E_SHARED
+  const readShared = () => {
+    try {
+      return JSON.parse(fs.readFileSync(sharedFile, 'utf-8'))
+    } catch {
+      return {}
+    }
+  }
+  let syncing = null
+  if (sharedFile) {
+    syncing = setInterval(() => {
+      run(`window.__shared = ${JSON.stringify(readShared())}`).catch(() => {})
+    }, 300)
+  }
+  await run(`import('./${script}').then((m) => { window.__e2e = m })`)
   const count = await run('window.__e2e.steps.length')
   const results = []
   for (let i = 0; i < count; i++) {
     const result = await run(`window.__e2e.runStep(${i})`)
+    if (sharedFile && result.publish) {
+      fs.writeFileSync(sharedFile, JSON.stringify({ ...readShared(), ...result.publish }))
+    }
     const file = String(i + 1).padStart(2, '0') + '.png'
     try {
       const image = await win.webContents.capturePage()
@@ -212,6 +243,7 @@ async function runEndToEnd(win, dir) {
       `${result.ok ? 'ok' : 'not ok'} ${i + 1} - ${result.name}${result.error ? ' # ' + result.error : ''}`
     )
   }
+  clearInterval(syncing)
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify(results, null, 2))
   const failed = results.filter((r) => !r.ok).length
   console.log(`# ${count - failed}/${count} passed`)

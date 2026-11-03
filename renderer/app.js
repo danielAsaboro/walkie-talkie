@@ -6,7 +6,12 @@ import {
   useState,
   useCallback
 } from '../node_modules/htm/preact/standalone.module.js'
-import { backend, SCENARIOS, waveform } from './mock.js'
+import { waveform } from './mock.js'
+
+// The mock drives design review and the click-through; everything else talks
+// to the real P2P worker
+const useMock = new URLSearchParams(location.search).has('mock')
+const { backend, SCENARIOS } = await import(useMock ? './mock.js' : './p2p.js')
 import { Recorder, playNote, requestMicrophone } from './audio.js'
 import { Icon, Mark } from './icons.js'
 
@@ -42,10 +47,15 @@ function next() {
     notify()
     return
   }
-  const handle = playNote(item.note, (progress) => {
-    player.current = { ...player.current, progress }
-    notify()
-  })
+  const load = backend.loadAudio ? () => backend.loadAudio(item.channelId, item.note) : null
+  const handle = playNote(
+    item.note,
+    (progress) => {
+      player.current = { ...player.current, progress }
+      notify()
+    },
+    load
+  )
   player.current = { id: item.note.id, progress: 0, handle }
   notify()
   handle.done.then(() => {
@@ -369,8 +379,9 @@ function Channel({ channel, mic, openSheet, say, demo }) {
       if (seen.current.has(n.id) || n.self) continue
       seen.current.add(n.id)
       // Live notes play as they stream in; the mock voices them in full
-      if (n.status === 'live') enqueue(channel.id, [{ ...n, waveform: waveform() }])
-      else if (Date.now() - n.time - n.duration < 6000) enqueue(channel.id, [n])
+      if (n.status === 'live') {
+        if (!backend.playsLive) enqueue(channel.id, [{ ...n, waveform: waveform() }])
+      } else if (Date.now() - n.time - n.duration < 6000) enqueue(channel.id, [n])
     }
   }, [channel.notes])
 
@@ -506,7 +517,7 @@ function Delivery({ note }) {
   }
   return html`<span
     ><${Icon} name="checks" size=${12} />
-    ${note.deliveredTo ? `Heard by ${note.deliveredTo}` : 'Sent'}</span
+    ${note.deliveredTo ? `Delivered to ${note.deliveredTo}` : 'Sent'}</span
   >`
 }
 
@@ -518,6 +529,7 @@ function Dock({ channel, mic, live, say, demo }) {
   const [elapsed, setElapsed] = useState(0)
   const holding = useRef(false)
   const starting = useRef(null)
+  const streaming = useRef(null)
 
   // The review scenario fakes a held key with a moving level
   useEffect(() => {
@@ -540,11 +552,23 @@ function Dock({ channel, mic, live, say, demo }) {
     holding.current = true
     stopPlayback()
     setPhase('recording')
+    // With a streaming backend, slices go out live once the key has been held
+    // long enough to count as a note; a quick tap sends nothing
+    const stream = backend.talk ? { started: false, held: [], mime: null } : null
+    streaming.current = stream
+    const begin = Date.now()
+    const ondata = stream
+      ? (bytes, mime) => {
+          stream.mime = mime
+          stream.held.push(bytes)
+          if (Date.now() - begin >= SHORTEST) flush(stream)
+        }
+      : null
     try {
       starting.current = recorder.start((l, ms) => {
         setLevel(l)
         setElapsed(ms)
-      })
+      }, ondata)
       await starting.current
     } catch {
       holding.current = false
@@ -566,9 +590,24 @@ function Dock({ channel, mic, live, say, demo }) {
       setTimeout(() => setPhase('idle'), 1400)
       return
     }
-    backend.sendNote(channel.id, result)
+    const stream = streaming.current
+    if (stream) {
+      await result.sent
+      flush(stream)
+      if (stream.started) backend.talk.end(channel.id, result)
+    } else {
+      backend.sendNote(channel.id, result)
+    }
     setPhase('idle')
   }, [channel.id])
+
+  function flush(stream) {
+    if (!stream.started && stream.held.length) {
+      stream.started = true
+      backend.talk.start(channel.id, stream.mime)
+    }
+    for (const bytes of stream.held.splice(0)) backend.talk.chunk(channel.id, bytes)
+  }
 
   useEffect(() => {
     const down = (e) => {

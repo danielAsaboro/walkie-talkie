@@ -1,0 +1,43 @@
+// Starts two real instances, Ada and Bayo, each with its own storage, and lets
+// renderer/e2e-p2p.js drive both through a conversation over Hyperswarm.
+const { spawn } = require('child_process')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+
+const run = Date.now().toString(36)
+const tmp = path.join(os.tmpdir(), 'walkie-talkie-e2e-' + run)
+const shared = path.join(tmp, 'shared.json')
+fs.mkdirSync(tmp, { recursive: true })
+fs.writeFileSync(shared, '{}')
+
+function instance(role) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      'npx',
+      ['electron-forge', 'start', '--', '--no-updates', '--storage', path.join(tmp, role)],
+      {
+        cwd: path.join(__dirname, '..'),
+        env: {
+          ...process.env,
+          WT_E2E: path.join(__dirname, 'e2e', role),
+          WT_E2E_SCRIPT: 'e2e-p2p.js',
+          WT_E2E_ROLE: role,
+          WT_E2E_SHARED: shared
+        }
+      }
+    )
+    child.stdout.on('data', (data) => {
+      for (const line of String(data).split('\n')) {
+        if (/^(ok|not ok|#)|renderer:error|\[worker\]|\[backend\]|DBG/.test(line)) console.log(`[${role}] ${line}`)
+      }
+    })
+    child.on('exit', (code) => resolve(code))
+  })
+}
+
+Promise.all([instance('ada'), instance('bayo')]).then((codes) => {
+  const failed = codes.some((code) => code !== 0)
+  console.log(failed ? '# p2p run failed' : '# p2p run passed')
+  process.exit(failed ? 1 : 0)
+})
