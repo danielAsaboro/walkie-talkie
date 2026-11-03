@@ -337,8 +337,9 @@ function statusText(ch: Channel) {
   const online = ch.members.filter((m) => m.online).length
   const queued = ch.notes.filter((n) => n.status === 'queued').length
   if (ch.status === 'searching') return 'Looking for peers'
-  if (ch.status === 'offline')
+  if (ch.status === 'offline') {
     return queued ? `Offline · ${queued} waiting to send` : 'Offline · nobody in reach'
+  }
   return `${online} of ${ch.members.length} in reach`
 }
 
