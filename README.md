@@ -6,7 +6,7 @@ Built on the official [hello-pear-electron](https://github.com/holepunchto/hello
 
 ## Design phase
 
-The interface currently runs on a mock backend (`renderer/mock.js`) so every screen and state can be reviewed before the P2P wiring. Press Cmd+Shift+D in the app to jump between states, or open one directly:
+`npm start` runs the real P2P backend. `npm run start:mock` runs the interface on `renderer/mock.js` instead, which fakes peers and can jump to any state. Press Cmd+Shift+D in the app to jump between states, or open one directly:
 
 ```sh
 WT_SCENARIO=channel-live npm start
@@ -14,6 +14,15 @@ WT_CAPTURE=design/screens npm start -- --storage /tmp/walkie-talkie/capture   # 
 ```
 
 Direction, references, icon and screenshots live in `design/`.
+
+## Tests
+
+```sh
+npm test         # Room on a local DHT testnet: live, relay, names, presence, delivery, encryption
+npm run e2e      # clicks through every screen of the desktop app (mock backend)
+npm run e2e:p2p  # three real app instances over Hyperswarm: Ada creates a channel and talks,
+                 # Bayo joins and replies, Ada quits, Chidi joins and still gets Ada's note via Bayo
+```
 
 ## Run it
 

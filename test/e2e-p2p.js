@@ -1,4 +1,4 @@
-// Starts two real instances, Ada and Bayo, each with its own storage, and lets
+// Starts three real instances, Ada, Bayo and Chidi, each with its own storage, and lets
 // renderer/e2e-p2p.js drive both through a conversation over Hyperswarm.
 const { spawn } = require('child_process')
 const fs = require('fs')
@@ -29,14 +29,16 @@ function instance(role) {
     )
     child.stdout.on('data', (data) => {
       for (const line of String(data).split('\n')) {
-        if (/^(ok|not ok|#)|renderer:error|\[worker\]|\[backend\]|DBG/.test(line)) console.log(`[${role}] ${line}`)
+        if (/^(ok|not ok|#)|renderer:error|\[worker\]|\[backend\]/.test(line)) {
+          console.log(`[${role}] ${line}`)
+        }
       }
     })
     child.on('exit', (code) => resolve(code))
   })
 }
 
-Promise.all([instance('ada'), instance('bayo')]).then((codes) => {
+Promise.all([instance('ada'), instance('bayo'), instance('chidi')]).then((codes) => {
   const failed = codes.some((code) => code !== 0)
   console.log(failed ? '# p2p run failed' : '# p2p run passed')
   process.exit(failed ? 1 : 0)

@@ -98,7 +98,8 @@ const ada = [
       await until(() => $$('.note:not(.mine)').length > 0, "Bayo's note", 30000)
       await see('Bayo', 5000)
     }
-  ]
+  ],
+  ['Ada goes offline', async () => ({ publish: { adaGone: true } })]
 ]
 
 const bayo = [
@@ -147,10 +148,54 @@ const bayo = [
       await until(() => $$('.note.mine').length > 0, 'own note', 8000)
       return { publish: { bayoTalked: true } }
     }
+  ],
+  ['Bayo stays online until Chidi has the note', () => shared('chidiDone', 300000)]
+]
+
+const chidi = [
+  ['Chidi onboards', () => onboard('Chidi')],
+  [
+    'Chidi waits until Ada has gone offline',
+    async () => {
+      await shared('invite', 120000)
+      await shared('adaGone', 180000)
+      await sleep(2000)
+    }
+  ],
+  [
+    'Chidi joins while only Bayo is online',
+    async () => {
+      await click('.blank .btn', 'Join with invite')
+      await type('.sheet input', window.__shared.invite)
+      await click('.sheet .btn.primary', 'Join')
+      await until(() => !$('.sheet'), 'join to finish', 15000)
+      await see('Site crew', 90000)
+    }
+  ],
+  [
+    "Ada's note reaches Chidi, relayed by Bayo",
+    () =>
+      until(
+        () =>
+          $$('.note:not(.mine)').find(
+            (n) => n.innerText.includes('Ada') && n.innerText.includes('relayed')
+          ),
+        "Ada's relayed note",
+        60000
+      )
+  ],
+  [
+    "Chidi plays Ada's note though Ada is offline",
+    async () => {
+      const note = $$('.note:not(.mine)').find((n) => n.innerText.includes('Ada'))
+      note.querySelector('.play').click()
+      await until(() => note.querySelector('.wave i.played'), 'playback progress', 20000)
+      return { publish: { chidiDone: true } }
+    }
   ]
 ]
 
-export const steps = new URLSearchParams(location.search).get('role') === 'bayo' ? bayo : ada
+export const steps = { ada, bayo, chidi }[new URLSearchParams(location.search).get('role')]
 
 const pageErrors = []
 window.addEventListener('error', (e) => pageErrors.push(e.message))
