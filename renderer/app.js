@@ -604,7 +604,15 @@ function Dock({ channel, mic, live, say, demo }) {
       disabled=${mic === 'denied' || !!live}
       onDown=${start}
       onUp=${stop}
-      hint=${mic === 'denied' ? null : live ? 'You can talk when they finish' : 'Hold Space or the key to talk'}
+      hint=${
+        mic === 'denied'
+          ? null
+          : phase === 'recording'
+            ? 'Release to send'
+            : live
+              ? 'You can talk when they finish'
+              : 'Hold Space or the key to talk'
+      }
     />
   </div>`
 }

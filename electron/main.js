@@ -156,6 +156,8 @@ async function createWindow() {
     backgroundColor: '#00000000',
     webPreferences: {
       autoplayPolicy: 'no-user-gesture-required',
+      // the review pass runs in a hidden window; keep its timers at full speed
+      backgroundThrottling: !process.env.WT_CAPTURE,
       preload: path.join(__dirname, '..', 'electron', 'preload.js'),
       sandbox: true,
       nodeIntegration: false,

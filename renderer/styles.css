@@ -765,7 +765,7 @@ input.mono {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 80px 24px 24px;
+  padding: 80px 24px 64px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -1438,6 +1438,7 @@ input.mono {
   .sidebar .brand span,
   .sidebar .section-label,
   .channel-name,
+  .count,
   .side-action,
   .profile span:not(.avatar),
   .profile .icon {
