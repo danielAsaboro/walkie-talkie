@@ -61,9 +61,43 @@ test('a note reaches a member who joined after its author left', async (t) => {
 
   t.is(missed.name, 'Ada')
   t.absent(missed.heard, 'a note that arrived late is unheard')
+  t.ok(missed.relayed, 'Bayo passed it on')
 
   const { data } = await c.room.audio(missed.id)
   t.is(b4a.toString(data), 'whileyouwereout')
+})
+
+test('a joiner learns the channel name, who is in reach, and delivery', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada', 'Site crew')
+  const b = await peer(t, testnet, invite, 'Bayo')
+  await connected(a.room, b.room)
+
+  const title = b.room.title || (await once(b.room, 'title'))
+  t.is(title, 'Site crew')
+
+  await waitFor(b.room, 'member', (m) => m.name === 'Ada')
+  t.alike(
+    b.room.listMembers().map((m) => [m.name, m.online]),
+    [['Ada', true]]
+  )
+
+  const waveform = [0.1, 0.5, 1]
+  a.room.startTalking('text/plain')
+  a.room.talk(b4a.from('hello'))
+  await a.room.stopTalking(800, waveform)
+
+  const heard = await waitForNote(b.room, (n) => n.ended && !n.self)
+  t.alike(
+    heard.waveform.map((v) => Math.round(v * 10) / 10),
+    [0.1, 0.5, 1]
+  )
+  t.absent(heard.relayed, 'came straight from its author')
+
+  const delivered = await waitForNote(a.room, (n) => n.self && n.ended && n.deliveredTo === 1)
+  t.is(delivered.status, 'done')
 })
 
 test('outsiders cannot read the voice log', async (t) => {
@@ -77,11 +111,11 @@ test('outsiders cannot read the voice log', async (t) => {
   t.absent(b4a.includes(raw, 'secret'), 'blocks are encrypted with the room key')
 })
 
-async function peer(t, testnet, invite, name) {
+async function peer(t, testnet, invite, name, title) {
   const store = new Corestore(await t.tmp())
   const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap })
   swarm.on('connection', (conn) => store.replicate(conn))
-  const room = new Room(store, swarm, { invite, name })
+  const room = new Room(store, swarm, { invite, name, title })
   await room.ready()
 
   let closed = false

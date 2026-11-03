@@ -10,6 +10,8 @@ const [TOPIC, ENCRYPTION, STORAGE] = crypto.namespace('walkie-talkie', 3)
 
 // A note newer than this is played as it arrives. Older ones wait in the list.
 const LIVE_WINDOW = 5000
+// How long a fresh channel counts as "looking for peers" before "offline"
+const SEARCH_WINDOW = 10000
 
 // A room is a shared secret (the invite). Everyone in it keeps:
 //   - their own voice log, a Hypercore only they can append to
@@ -21,21 +23,32 @@ class Room extends ReadyResource {
     return id.encode(crypto.randomBytes(32))
   }
 
+  static isInvite(invite) {
+    try {
+      return id.decode(invite).byteLength === 32
+    } catch {
+      return false
+    }
+  }
+
   constructor(store, swarm, opts = {}) {
     super()
 
     this.roomKey = id.decode(opts.invite)
     this.invite = id.encode(this.roomKey)
     this.topic = crypto.hash([TOPIC, this.roomKey])
+    this.id = b4a.toString(this.topic, 'hex').slice(0, 16)
     this.encryptionKey = crypto.hash([ENCRYPTION, this.roomKey])
 
     this.store = store.namespace(crypto.hash([STORAGE, this.roomKey]))
     this.swarm = swarm
     this.name = opts.name || 'Anonymous'
+    this.title = opts.title || null
 
     this.local = null
     this.index = null
     this.discovery = null
+    this.openedAt = Date.now()
 
     this.members = new Map()
     this.channels = new Set()
@@ -43,6 +56,7 @@ class Room extends ReadyResource {
     this._talk = null
     this._appending = Promise.resolve()
     this._onconnection = this._attach.bind(this)
+    this._delivery = null
   }
 
   get key() {
@@ -55,6 +69,18 @@ class Room extends ReadyResource {
     return open
   }
 
+  // Members whose own device is connected to us right now
+  get online() {
+    const keys = new Set()
+    for (const channel of this.channels) if (channel.paired && channel.remote) keys.add(channel.remote)
+    return keys
+  }
+
+  get status() {
+    if (this.peers > 0) return 'live'
+    return Date.now() - this.openedAt < SEARCH_WINDOW ? 'searching' : 'offline'
+  }
+
   async _open() {
     this.local = this._voiceLog({ name: 'voice' })
     this.index = new Hyperbee(this.store.get({ name: 'index' }), {
@@ -64,11 +90,24 @@ class Room extends ReadyResource {
     await this.local.ready()
     await this.index.ready()
 
+    const title = await this.index.get('title')
+    if (title) this.title = title.value
+    else if (this.title) {
+      // The creator names the channel in its own log, so joiners learn it
+      await this._append({ type: messages.CHANNEL, name: this.title })
+      await this.index.put('title', this.title)
+    }
+
     const self = await this.index.get('self')
     if (!self || self.value.name !== this.name) {
       await this._append({ type: messages.PROFILE, name: this.name })
       await this.index.put('self', { name: this.name })
     }
+
+    // Delivery counts change as connected peers download our blocks
+    this.local.on('upload', () => this._scheduleDelivery())
+    this.local.on('peer-add', () => this._scheduleDelivery())
+    this.local.on('peer-remove', () => this._scheduleDelivery())
 
     this._follow(this.local)
     for await (const { value } of this.index.createReadStream({ gt: 'members/', lt: 'members0' })) {
@@ -78,9 +117,14 @@ class Room extends ReadyResource {
     this.swarm.on('connection', this._onconnection)
     for (const conn of this.swarm.connections) this._attach(conn)
     this.discovery = this.swarm.join(this.topic, { server: true, client: true })
+
+    // Flip from "looking for peers" to "offline" if nobody turns up
+    this._searchTimer = setTimeout(() => this.emit('peers', this.peers), SEARCH_WINDOW + 100)
   }
 
   async _close() {
+    clearTimeout(this._searchTimer)
+    clearTimeout(this._delivery)
     this.swarm.removeListener('connection', this._onconnection)
     if (this.discovery) await this.swarm.leave(this.topic)
     for (const channel of this.channels) channel.close()
@@ -88,6 +132,13 @@ class Room extends ReadyResource {
     await this._appending
     await this.index.close()
     await this.store.close()
+  }
+
+  async rename(name) {
+    if (name === this.name) return
+    this.name = name
+    await this._append({ type: messages.PROFILE, name })
+    await this.index.put('self', { name })
   }
 
   // Talking
@@ -113,7 +164,7 @@ class Room extends ReadyResource {
     })
   }
 
-  stopTalking(duration) {
+  stopTalking(duration, waveform = null) {
     const talk = this._talk
     this._talk = null
     if (talk === null || talk.part === 0) return this._appending
@@ -123,7 +174,8 @@ class Room extends ReadyResource {
         note: talk.note,
         time: Date.now(),
         duration,
-        parts: talk.part
+        parts: talk.part,
+        waveform: waveform ? b4a.from(waveform.map((v) => Math.round(v * 255))) : null
       })
     )
   }
@@ -133,15 +185,17 @@ class Room extends ReadyResource {
   async notes() {
     const notes = []
     for await (const { value } of this.index.createReadStream({ gt: 'notes/', lt: 'notes0' })) {
-      notes.push(value)
+      notes.push(this._decorate(value))
     }
     return notes.sort((a, b) => a.time - b.time)
   }
 
   listMembers() {
+    const online = this.online
     const list = []
     for (const member of this.members.values()) {
-      list.push({ key: member.key, name: member.name, self: member.core === this.local })
+      if (member.core === this.local) continue
+      list.push({ id: member.key, name: member.name || 'Joining', online: online.has(member.key) })
     }
     return list
   }
@@ -163,10 +217,38 @@ class Room extends ReadyResource {
     if (note === null || note.heard) return
     note.heard = true
     await this.index.put(noteKey(note.from, note.start), note)
-    this.emit('note', note)
+    this.emit('note', this._decorate(note))
   }
 
   // Internals
+
+  // Fields that depend on who is connected right now, added when read
+  _decorate(note) {
+    if (!note.self) return note
+    const end = note.start + note.parts + 1
+    let deliveredTo = 0
+    for (const peer of this.local.peers) if (peer.remoteContiguousLength >= end) deliveredTo++
+    const status = !note.ended ? 'sending' : deliveredTo === 0 && note.deliveredTo === 0 ? 'queued' : 'done'
+    return { ...note, deliveredTo: Math.max(deliveredTo, note.deliveredTo || 0), status }
+  }
+
+  _scheduleDelivery() {
+    if (this._delivery) return
+    this._delivery = setTimeout(async () => {
+      this._delivery = null
+      if (this.closing) return
+      // Remember the best delivery count, so it survives the peer leaving
+      for (const note of await this.notes()) {
+        if (!note.self || !note.ended) continue
+        const stored = await this._note(note.id)
+        if (note.deliveredTo > (stored.deliveredTo || 0)) {
+          await this.index.put(noteKey(note.from, note.start), { ...stored, deliveredTo: note.deliveredTo })
+          this.emit('note', note)
+        }
+      }
+      this.emit('peers', this.peers)
+    }, 250)
+  }
 
   _voiceLog(opts) {
     return this.store.get({
@@ -194,6 +276,7 @@ class Room extends ReadyResource {
   // Each connection gets a small Protomux channel next to Hypercore's own.
   // Corestore never tells peers which cores exist, so this is how members
   // learn each other's voice log keys, including members they never met.
+  // The first key a peer sends is its own, which is how we know who is online.
   _attach(conn) {
     const mux = Protomux.from(conn)
     const channel = mux.createChannel({
@@ -212,9 +295,16 @@ class Room extends ReadyResource {
     if (channel === null) return
 
     channel.paired = false
+    channel.remote = null
     channel.keys = channel.addMessage({
       encoding: messages.keys,
-      onmessage: (keys) => this._onkeys(keys)
+      onmessage: (keys) => {
+        if (channel.remote === null && keys.length > 0) {
+          channel.remote = b4a.toString(keys[0], 'hex')
+          this.emit('peers', this.peers)
+        }
+        this._onkeys(keys)
+      }
     })
     this.channels.add(channel)
     channel.open()
@@ -275,7 +365,17 @@ class Room extends ReadyResource {
 
     if (block.type === messages.PROFILE) {
       member.name = block.name
-      this.emit('member', { key: member.key, name: member.name, self })
+      // Notes are stored with the name at the time; keep them current
+      this.emit('member', { id: member.key, name: member.name, self })
+      return
+    }
+
+    if (block.type === messages.CHANNEL) {
+      if (this.title === null) {
+        this.title = block.name
+        await this.index.put('title', block.name)
+        this.emit('title', block.name)
+      }
       return
     }
 
@@ -299,14 +399,19 @@ class Room extends ReadyResource {
           mime: block.mime,
           parts: 0,
           duration: 0,
+          waveform: [],
           ended: false,
-          heard: self || fresh
+          heard: self || fresh,
+          // Arrived while its author was not connected to us: someone relayed it
+          relayed: !self && !this.online.has(from),
+          deliveredTo: 0
         }
         await this.index.put(noteKey(from, block.note), note)
         if (!self && fresh) {
           member.live = block.note
           this.emit('live-start', note)
         }
+        this.emit('note', this._decorate(note))
       }
       if (member.live === block.note) this.emit('live-chunk', noteId, block.data)
       return
@@ -316,7 +421,9 @@ class Room extends ReadyResource {
     if (note === null) return
     note.parts = block.parts
     note.duration = block.duration
+    note.waveform = block.waveform && block.waveform.byteLength ? [...block.waveform].map((v) => v / 255) : []
     note.ended = true
+    note.name = member.name
     await this.index.put(noteKey(from, block.note), note)
     if (member.live === block.note) {
       member.live = -1
@@ -326,7 +433,7 @@ class Room extends ReadyResource {
       // so it could not stream. It just landed, though: play it now.
       this.emit('arrived', note)
     }
-    this.emit('note', note)
+    this.emit('note', this._decorate(note))
   }
 }
 
