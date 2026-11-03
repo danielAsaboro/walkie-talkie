@@ -105,7 +105,11 @@ export const backend = {
   sendNote(channel: string, bytes: Uint8Array, mime: string, duration: number, waveform: number[]) {
     send({ type: 'talk-start', channel, mime })
     for (let i = 0; i < bytes.byteLength; i += 16 * 1024) {
-      send({ type: 'talk-chunk', channel, data: b4a.toString(bytes.subarray(i, i + 16 * 1024), 'base64') })
+      send({
+        type: 'talk-chunk',
+        channel,
+        data: b4a.toString(bytes.subarray(i, i + 16 * 1024), 'base64')
+      })
     }
     send({ type: 'talk-end', channel, duration, waveform })
   },

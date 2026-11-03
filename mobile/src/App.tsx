@@ -76,7 +76,7 @@ function Glass({ style, children }: { style?: any; children?: any }) {
   const t = useTheme()
   if (isLiquidGlassAvailable()) {
     return (
-      <GlassView style={style} glassEffectStyle="regular">
+      <GlassView style={style} glassEffectStyle='regular'>
         {children}
       </GlassView>
     )
@@ -98,13 +98,16 @@ function play(channel: string, note: Note, onstate: (id: string | null, progress
     onstate(note.id, 0)
     try {
       const { mime, bytes } = await backend.audio(channel, note.id)
-      const ext = mime.includes('webm') ? 'webm' : 'm4a'
+      const ext = mime.includes('webm') ? 'webm' : mime.includes('aac') ? 'aac' : 'm4a'
       const file = new File(Paths.cache, `${note.id.replace(':', '-')}.${ext}`)
       if (!file.exists) file.create()
       file.write(bytes)
       await new Promise<void>((resolve) => {
         const player = createAudioPlayer(file.uri)
+        let finished = false
         const finish = () => {
+          if (finished) return
+          finished = true
           sub.remove()
           player.remove()
           stopCurrent = null
@@ -115,6 +118,13 @@ function play(channel: string, note: Note, onstate: (id: string | null, progress
           if (s.didJustFinish) finish()
         })
         stopCurrent = finish
+        // A note this device can't decode must not hold up the queue
+        const limit = setTimeout(finish, Math.max(4000, (note.duration || 0) + 4000))
+        const done = finish
+        stopCurrent = () => {
+          clearTimeout(limit)
+          done()
+        }
         player.play()
       })
       backend.heard(channel, note.id)
@@ -133,7 +143,10 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [sheet, setSheet] = useState<string | null>(null)
   const [mic, setMic] = useState<'unknown' | 'granted' | 'denied'>('unknown')
-  const [playing, setPlaying] = useState<{ id: string | null; progress: number }>({ id: null, progress: 0 })
+  const [playing, setPlaying] = useState<{ id: string | null; progress: number }>({
+    id: null,
+    progress: 0
+  })
   const t = useTheme()
 
   useEffect(() => backend.subscribe(setState), [])
@@ -141,7 +154,10 @@ export default function App() {
     setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
   }, [])
 
-  const onplay = useCallback((id: string | null, progress: number) => setPlaying({ id, progress }), [])
+  const onplay = useCallback(
+    (id: string | null, progress: number) => setPlaying({ id, progress }),
+    []
+  )
 
   // A note that streamed live from the Mac, or landed whole, plays right away
   useEffect(() => {
@@ -183,12 +199,12 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <View style={[styles.fill, { backgroundColor: t.bg }]}>
-        <StatusBar style="auto" />
+        <StatusBar style='auto' />
         {screen}
         <Modal
           visible={sheet !== null}
-          presentationStyle="formSheet"
-          animationType="slide"
+          presentationStyle='formSheet'
+          animationType='slide'
           onRequestClose={() => setSheet(null)}
         >
           <View style={[styles.fill, { backgroundColor: t.bg }]}>
@@ -196,7 +212,9 @@ export default function App() {
               <CreateSheet close={() => setSheet(null)} open={setActiveId} state={state} />
             )}
             {sheet === 'join' && <JoinSheet close={() => setSheet(null)} open={setActiveId} />}
-            {sheet === 'info' && active && <InfoSheet channel={active} close={() => setSheet(null)} />}
+            {sheet === 'info' && active && (
+              <InfoSheet channel={active} close={() => setSheet(null)} />
+            )}
             {sheet === 'settings' && state.profile && (
               <SettingsSheet name={state.profile.name} mic={mic} close={() => setSheet(null)} />
             )}
@@ -234,31 +252,45 @@ function Onboarding({ mic, setMic }: { mic: string; setMic: (m: any) => void }) 
   return (
     <SafeAreaView style={[styles.fill, wide && styles.row]}>
       <View style={[styles.onboardArt, !wide && { flex: 0, paddingTop: 48 }]}>
-        <Handset size={wide ? 'hero' : 'small'} status={step === 2 && mic === 'granted' ? 'live' : 'idle'} />
+        <Handset
+          size={wide ? 'hero' : 'small'}
+          status={step === 2 && mic === 'granted' ? 'live' : 'idle'}
+        />
       </View>
       <View style={styles.onboardCopy}>
         <View style={styles.steps}>
           {[0, 1, 2].map((i) => (
-            <View key={i} style={[styles.stepDot, { backgroundColor: i <= step ? t.accent : t.lineStrong }]} />
+            <View
+              key={i}
+              style={[styles.stepDot, { backgroundColor: i <= step ? t.accent : t.lineStrong }]}
+            />
           ))}
         </View>
         {step === 0 && (
           <>
-            <Text style={[styles.h1, { color: t.text }]}>Talk to your crew, even when the network drops</Text>
-            <Text style={[styles.body, { color: t.text2 }]}>
-              Hold the key and talk. Anyone out of range gets your message the next time any two of you are in
-              reach, with no server in between.
+            <Text style={[styles.h1, { color: t.text }]}>
+              Talk to your crew, even when the network drops
             </Text>
-            <Button title="Get started" onPress={() => setStep(1)} />
+            <Text style={[styles.body, { color: t.text2 }]}>
+              Hold the key and talk. Anyone out of range gets your message the next time any two of
+              you are in reach, with no server in between.
+            </Text>
+            <Button title='Get started' onPress={() => setStep(1)} />
           </>
         )}
         {step === 1 && (
           <>
             <Text style={[styles.h1, { color: t.text }]}>What should your crew call you?</Text>
-            <Field label="Name" value={name} onChangeText={setName} autoFocus placeholder="Daniel" />
+            <Field
+              label='Name'
+              value={name}
+              onChangeText={setName}
+              autoFocus
+              placeholder='Daniel'
+            />
             <View style={styles.actions}>
-              <Button title="Continue" disabled={!name.trim()} onPress={() => setStep(2)} />
-              <Button title="Back" ghost onPress={() => setStep(0)} />
+              <Button title='Continue' disabled={!name.trim()} onPress={() => setStep(2)} />
+              <Button title='Back' ghost onPress={() => setStep(0)} />
             </View>
           </>
         )}
@@ -278,7 +310,7 @@ function Onboarding({ mic, setMic }: { mic: string; setMic: (m: any) => void }) 
             </Text>
             <View style={styles.actions}>
               {mic === 'unknown' ? (
-                <Button title="Allow microphone" onPress={allow} />
+                <Button title='Allow microphone' onPress={allow} />
               ) : (
                 <Button
                   title={mic === 'granted' ? 'Open Walkie Talkie' : 'Continue without it'}
@@ -305,7 +337,8 @@ function statusText(ch: Channel) {
   const online = ch.members.filter((m) => m.online).length
   const queued = ch.notes.filter((n) => n.status === 'queued').length
   if (ch.status === 'searching') return 'Looking for peers'
-  if (ch.status === 'offline') return queued ? `Offline · ${queued} waiting to send` : 'Offline · nobody in reach'
+  if (ch.status === 'offline')
+    return queued ? `Offline · ${queued} waiting to send` : 'Offline · nobody in reach'
   return `${online} of ${ch.members.length} in reach`
 }
 
@@ -348,18 +381,18 @@ function Shell(props: {
         })}
         <View style={{ height: 16 }} />
         <Pressable style={styles.channelRow} onPress={() => props.openSheet('create')}>
-          <Icon name="plus" color={t.text2} />
+          <Icon name='plus' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>New channel</Text>
         </Pressable>
         <Pressable style={styles.channelRow} onPress={() => props.openSheet('join')}>
-          <Icon name="link" color={t.text2} />
+          <Icon name='link' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>Join with invite</Text>
         </Pressable>
         <View style={styles.fill} />
         <Pressable style={styles.profile} onPress={() => props.openSheet('settings')}>
           <Avatar name={state.profile!.name} />
           <Text style={[styles.channelName, { color: t.text }]}>{state.profile!.name}</Text>
-          <Icon name="settings" color={t.text3} />
+          <Icon name='settings' color={t.text3} />
         </Pressable>
       </View>
       <View style={styles.fill}>
@@ -375,14 +408,14 @@ function Shell(props: {
           />
         ) : (
           <View style={[styles.fill, styles.center, { padding: 32 }]}>
-            <Handset size="small" status="idle" />
+            <Handset size='small' status='idle' />
             <Text style={[styles.h2, { color: t.text, marginTop: 24 }]}>No channels yet</Text>
             <Text style={[styles.body, { color: t.text2, textAlign: 'center' }]}>
               Start one for your crew, or join theirs with an invite.
             </Text>
             <View style={[styles.actions, { marginTop: 16 }]}>
-              <Button title="New channel" onPress={() => props.openSheet('create')} />
-              <Button title="Join with invite" secondary onPress={() => props.openSheet('join')} />
+              <Button title='New channel' onPress={() => props.openSheet('create')} />
+              <Button title='Join with invite' secondary onPress={() => props.openSheet('join')} />
             </View>
           </View>
         )}
@@ -416,7 +449,7 @@ function ChannelView(props: {
           </View>
         </View>
         <Pressable onPress={() => props.openSheet('info')} style={styles.headerButton}>
-          <Icon name="info" size={22} color={t.text2} />
+          <Icon name='info' size={22} color={t.text2} />
         </Pressable>
       </View>
 
@@ -429,7 +462,9 @@ function ChannelView(props: {
         onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
         ListEmptyComponent={
           <Text style={{ color: t.text2 }}>
-            {channel.status === 'searching' ? 'Looking for peers on this channel' : 'No messages yet'}
+            {channel.status === 'searching'
+              ? 'Looking for peers on this channel'
+              : 'No messages yet'}
           </Text>
         }
         renderItem={({ item }) => (
@@ -450,8 +485,10 @@ function ChannelView(props: {
         >
           <Glass style={styles.catchUp}>
             <View style={styles.actions}>
-              <Icon name="play" size={12} color={t.accentInk} />
-              <Text style={{ color: t.accentInk, fontWeight: '600' }}>Play {unheard.length} missed</Text>
+              <Icon name='play' size={12} color={t.accentInk} />
+              <Text style={{ color: t.accentInk, fontWeight: '600' }}>
+                Play {unheard.length} missed
+              </Text>
             </View>
           </Glass>
         </Pressable>
@@ -462,7 +499,15 @@ function ChannelView(props: {
   )
 }
 
-function NoteRow({ note, progress, onPress }: { note: Note; progress: number; onPress: () => void }) {
+function NoteRow({
+  note,
+  progress,
+  onPress
+}: {
+  note: Note
+  progress: number
+  onPress: () => void
+}) {
   const t = useTheme()
   const isLive = note.status === 'live'
   const bars = note.waveform && note.waveform.length ? note.waveform : Array(32).fill(0.15)
@@ -481,17 +526,26 @@ function NoteRow({ note, progress, onPress }: { note: Note; progress: number; on
   }
   return (
     <View style={[styles.note, note.self && styles.mine]}>
-      {!note.self && <Text style={[styles.noteName, { color: t.text2 }]}>{note.name || 'Unknown'}</Text>}
+      {!note.self && (
+        <Text style={[styles.noteName, { color: t.text2 }]}>{note.name || 'Unknown'}</Text>
+      )}
       <Pressable
         disabled={isLive || !note.ended}
         onPress={onPress}
         style={[
           styles.bubble,
-          { backgroundColor: note.self ? t.surface2 : t.surface, borderColor: isLive ? t.live : t.line }
+          {
+            backgroundColor: note.self ? t.surface2 : t.surface,
+            borderColor: isLive ? t.live : t.line
+          }
         ]}
       >
         <View style={[styles.playButton, { backgroundColor: t.line }]}>
-          <Icon name={progress >= 0 ? 'pause' : 'play'} size={14} color={isLive ? t.live : t.text} />
+          <Icon
+            name={progress >= 0 ? 'pause' : 'play'}
+            size={14}
+            color={isLive ? t.live : t.text}
+          />
         </View>
         <View style={styles.wave}>
           {bars.map((v, i) => (
@@ -502,14 +556,22 @@ function NoteRow({ note, progress, onPress }: { note: Note; progress: number; on
                 {
                   height: `${Math.max(8, v * 100)}%`,
                   backgroundColor:
-                    progress >= 0 && i / bars.length <= progress ? t.accent : isLive ? t.live : t.text3
+                    progress >= 0 && i / bars.length <= progress
+                      ? t.accent
+                      : isLive
+                        ? t.live
+                        : t.text3
                 }
               ]}
             />
           ))}
         </View>
-        <Text style={[styles.mono, { color: t.text2 }]}>{isLive ? 'Live' : formatDuration(note.duration)}</Text>
-        {!note.heard && !note.self && !isLive && <View style={[styles.unheard, { backgroundColor: t.accent }]} />}
+        <Text style={[styles.mono, { color: t.text2 }]}>
+          {isLive ? 'Live' : formatDuration(note.duration)}
+        </Text>
+        {!note.heard && !note.self && !isLive && (
+          <View style={[styles.unheard, { backgroundColor: t.accent }]} />
+        )}
       </Pressable>
       <Text style={[styles.meta, { color: note.status === 'queued' ? t.queued : t.text3 }]}>
         {meta.join(' · ')}
@@ -520,9 +582,24 @@ function NoteRow({ note, progress, onPress }: { note: Note; progress: number; on
 
 // The radio face with the talk key
 
-function Dock({ channel, mic, setMic, live }: { channel: Channel; mic: string; setMic: (m: any) => void; live?: Note }) {
+function Dock({
+  channel,
+  mic,
+  setMic,
+  live
+}: {
+  channel: Channel
+  mic: string
+  setMic: (m: any) => void
+  live?: Note
+}) {
   const t = useTheme()
-  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: true })
+  const recorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    numberOfChannels: 1,
+    bitRate: 64000,
+    isMeteringEnabled: true
+  })
   const [phase, setPhase] = useState<'idle' | 'recording' | 'short'>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [level, setLevel] = useState(0)
@@ -604,9 +681,9 @@ function Dock({ channel, mic, setMic, live }: { channel: Channel; mic: string; s
             { backgroundColor: t.accent, opacity: live || mic === 'denied' ? 0.45 : 1 },
             (pressed || phase === 'recording') && { transform: [{ scale: 0.95 }] }
           ]}
-          accessibilityLabel="Hold to talk"
+          accessibilityLabel='Hold to talk'
         >
-          <Icon name="mic" size={26} color="#fff" />
+          <Icon name='mic' size={26} color='#fff' />
         </Pressable>
         <View style={styles.readout}>
           <Text style={styles.readoutText} numberOfLines={1}>
@@ -620,7 +697,11 @@ function Dock({ channel, mic, setMic, live }: { channel: Channel; mic: string; s
         </View>
       </LinearGradient>
       <Text style={[styles.hint, { color: t.text3 }]}>
-        {phase === 'recording' ? 'Release to send' : live ? 'You can talk when they finish' : 'Hold the key to talk'}
+        {phase === 'recording'
+          ? 'Release to send'
+          : live
+            ? 'You can talk when they finish'
+            : 'Hold the key to talk'}
       </Text>
     </View>
   )
@@ -641,20 +722,35 @@ function bucket(samples: number[], n: number) {
 
 // Sheets
 
-function SheetFrame({ title, close, children }: { title: string; close: () => void; children: any }) {
+function SheetFrame({
+  title,
+  close,
+  children
+}: {
+  title: string
+  close: () => void
+  children: any
+}) {
   const t = useTheme()
   return (
     <View style={styles.sheet}>
       <View style={styles.sheetHead}>
         <Text style={[styles.h2, { color: t.text }]}>{title}</Text>
-        <Button title="Close" ghost onPress={close} />
+        <Button title='Close' ghost onPress={close} />
       </View>
       {children}
     </View>
   )
 }
 
-function CreateSheet({ close, open }: { close: () => void; open: (id: string) => void; state: State }) {
+function CreateSheet({
+  close,
+  open
+}: {
+  close: () => void
+  open: (id: string) => void
+  state: State
+}) {
   const t = useTheme()
   const [name, setName] = useState('')
   const [phase, setPhase] = useState<'form' | 'creating' | 'done'>('form')
@@ -678,14 +774,20 @@ function CreateSheet({ close, open }: { close: () => void; open: (id: string) =>
           Send this invite to your crew. Anyone with it can join and hear the channel.
         </Text>
         <InviteFor name={name.trim()} invite={invite} />
-        <Button title="Done" onPress={close} />
+        <Button title='Done' onPress={close} />
       </SheetFrame>
     )
   }
 
   return (
-    <SheetFrame title="New channel" close={close}>
-      <Field label="Channel name" value={name} onChangeText={setName} placeholder="Site crew" autoFocus />
+    <SheetFrame title='New channel' close={close}>
+      <Field
+        label='Channel name'
+        value={name}
+        onChangeText={setName}
+        placeholder='Site crew'
+        autoFocus
+      />
       <Button
         title={phase === 'creating' ? 'Creating' : 'Create channel'}
         disabled={!name.trim() || phase === 'creating'}
@@ -743,12 +845,12 @@ function JoinSheet({ close, open }: { close: () => void; open: (id: string) => v
   }
 
   return (
-    <SheetFrame title="Join a channel" close={close}>
+    <SheetFrame title='Join a channel' close={close}>
       <Field
-        label="Invite"
+        label='Invite'
         value={code}
         onChangeText={(v: string) => (setCode(v.trim()), setError(null))}
-        autoCapitalize="none"
+        autoCapitalize='none'
         autoCorrect={false}
         mono
         invalid={!!error}
@@ -756,11 +858,15 @@ function JoinSheet({ close, open }: { close: () => void; open: (id: string) => v
       {error && <Text style={{ color: t.danger, fontSize: 13 }}>{error}</Text>}
       <View style={styles.actions}>
         <Button
-          title="Paste"
+          title='Paste'
           secondary
           onPress={async () => setCode((await Clipboard.getStringAsync()).trim())}
         />
-        <Button title={phase === 'joining' ? 'Checking invite' : 'Join'} disabled={!code || phase === 'joining'} onPress={join} />
+        <Button
+          title={phase === 'joining' ? 'Checking invite' : 'Join'}
+          disabled={!code || phase === 'joining'}
+          onPress={join}
+        />
       </View>
     </SheetFrame>
   )
@@ -779,16 +885,21 @@ function InfoSheet({ channel, close }: { channel: Channel; close: () => void }) 
       <Invite code={channel.invite} />
       <Text style={[styles.label, { color: t.text2 }]}>Members</Text>
       <View style={[styles.members, { backgroundColor: t.surface, borderColor: t.line }]}>
-        <MemberRow name="You" detail="This iPad" />
+        <MemberRow name='You' detail='This iPad' />
         {channel.members.map((m) => (
-          <MemberRow key={m.id} name={m.name} detail={m.online ? 'In reach' : 'Away'} online={m.online} />
+          <MemberRow
+            key={m.id}
+            name={m.name}
+            detail={m.online ? 'In reach' : 'Away'}
+            online={m.online}
+          />
         ))}
       </View>
       {leaving ? (
         <View style={styles.actions}>
-          <Button title="Keep" ghost onPress={() => setLeaving(false)} />
+          <Button title='Keep' ghost onPress={() => setLeaving(false)} />
           <Button
-            title="Leave"
+            title='Leave'
             danger
             onPress={() => {
               backend.leave(channel.id)
@@ -797,7 +908,7 @@ function InfoSheet({ channel, close }: { channel: Channel; close: () => void }) 
           />
         </View>
       ) : (
-        <Button title="Leave channel" ghost dangerText onPress={() => setLeaving(true)} />
+        <Button title='Leave channel' ghost dangerText onPress={() => setLeaving(true)} />
       )}
     </SheetFrame>
   )
@@ -819,13 +930,13 @@ function SettingsSheet({ name, mic, close }: { name: string; mic: string; close:
   const t = useTheme()
   const [draft, setDraft] = useState(name)
   return (
-    <SheetFrame title="Settings" close={close}>
-      <Field label="Your name" value={draft} onChangeText={setDraft} />
+    <SheetFrame title='Settings' close={close}>
+      <Field label='Your name' value={draft} onChangeText={setDraft} />
       <Text style={[styles.body, { color: t.text2 }]}>
         Microphone: {mic === 'denied' ? 'off in Settings' : 'on while you hold the key'}
       </Text>
       <Button
-        title="Save"
+        title='Save'
         disabled={!draft.trim()}
         onPress={() => {
           backend.setProfile(draft.trim())
@@ -845,12 +956,17 @@ function Field(props: any) {
     <View style={{ gap: 6 }}>
       <Text style={[styles.label, { color: t.text2 }]}>{label}</Text>
       <TextInput
+        autoCorrect={false}
         {...rest}
         placeholderTextColor={t.text3}
         style={[
           styles.input,
           mono && styles.mono,
-          { color: t.text, backgroundColor: t.surface, borderColor: invalid ? t.danger : t.lineStrong }
+          {
+            color: t.text,
+            backgroundColor: t.surface,
+            borderColor: invalid ? t.danger : t.lineStrong
+          }
         ]}
       />
     </View>
@@ -875,7 +991,11 @@ function Button(props: {
       style={({ pressed }) => [
         styles.button,
         filled && { backgroundColor: props.danger ? t.danger : t.accent },
-        props.secondary && { borderWidth: 1, borderColor: t.lineStrong, backgroundColor: t.surface },
+        props.secondary && {
+          borderWidth: 1,
+          borderColor: t.lineStrong,
+          backgroundColor: t.surface
+        },
         props.disabled && { opacity: 0.45 },
         pressed && { transform: [{ scale: 0.98 }] }
       ]}
@@ -896,8 +1016,18 @@ function Button(props: {
 function Led({ status }: { status: string }) {
   const t = useTheme()
   const color =
-    status === 'live' ? t.live : status === 'queued' ? t.queued : status === 'recording' ? t.accent : t.text3
-  return <View style={[styles.led, { backgroundColor: color, opacity: status === 'searching' ? 0.5 : 1 }]} />
+    status === 'live'
+      ? t.live
+      : status === 'queued'
+        ? t.queued
+        : status === 'recording'
+          ? t.accent
+          : t.text3
+  return (
+    <View
+      style={[styles.led, { backgroundColor: color, opacity: status === 'searching' ? 0.5 : 1 }]}
+    />
+  )
 }
 
 function Avatar({ name, away }: { name: string; away?: boolean }) {
@@ -920,9 +1050,39 @@ function Mark({ size }: { size: number }) {
   const s = size / 32
   return (
     <View style={{ width: size, height: size }}>
-      <View style={{ position: 'absolute', left: 9 * s, top: 2 * s, width: 2.25 * s, height: 7 * s, borderRadius: 2, backgroundColor: t.text }} />
-      <View style={{ position: 'absolute', left: 6 * s, top: 8 * s, width: 20 * s, height: 21 * s, borderRadius: 5.5 * s, backgroundColor: t.text }} />
-      <View style={{ position: 'absolute', left: 12 * s, top: 17.5 * s, width: 8 * s, height: 8 * s, borderRadius: 4 * s, backgroundColor: t.accent }} />
+      <View
+        style={{
+          position: 'absolute',
+          left: 9 * s,
+          top: 2 * s,
+          width: 2.25 * s,
+          height: 7 * s,
+          borderRadius: 2,
+          backgroundColor: t.text
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          left: 6 * s,
+          top: 8 * s,
+          width: 20 * s,
+          height: 21 * s,
+          borderRadius: 5.5 * s,
+          backgroundColor: t.text
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          left: 12 * s,
+          top: 17.5 * s,
+          width: 8 * s,
+          height: 8 * s,
+          borderRadius: 4 * s,
+          backgroundColor: t.accent
+        }}
+      />
     </View>
   )
 }
@@ -1018,38 +1178,132 @@ const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: '500' },
   mono: { fontFamily: 'Menlo', fontSize: 12 },
   actions: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  button: { height: 44, borderRadius: 12, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
+  button: {
+    height: 44,
+    borderRadius: 12,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
   input: { height: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, fontSize: 16 },
-  sidebar: { width: 288, borderRightWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, paddingVertical: 16 },
+  sidebar: {
+    width: 288,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 12
+  },
+  brand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 16
+  },
   brandText: { fontSize: 17, fontWeight: '600' },
   sectionLabel: { fontSize: 12, fontWeight: '500', paddingHorizontal: 8, paddingBottom: 6 },
-  channelRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 44, paddingHorizontal: 10, borderRadius: 10 },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    height: 44,
+    paddingHorizontal: 10,
+    borderRadius: 10
+  },
   channelName: { flex: 1, fontSize: 15, fontWeight: '500' },
   count: { fontFamily: 'Menlo', fontSize: 12, fontWeight: '600' },
   sideAction: { fontSize: 15 },
-  profile: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 52, paddingHorizontal: 8 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
+  profile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    height: 52,
+    paddingHorizontal: 8
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth
+  },
   headerButton: { padding: 8 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   timeline: { padding: 24, gap: 14, flexGrow: 1 },
   note: { alignSelf: 'flex-start', gap: 4, maxWidth: 520 },
   mine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   noteName: { fontSize: 13, fontWeight: '500', paddingLeft: 4 },
-  bubble: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 50, paddingLeft: 6, paddingRight: 14, borderRadius: 16, borderWidth: 1, minWidth: 280 },
-  playButton: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  bubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    height: 50,
+    paddingLeft: 6,
+    paddingRight: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    minWidth: 280
+  },
+  playButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
   wave: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 2, height: 30 },
   bar: { flex: 1, maxWidth: 3, borderRadius: 2 },
   unheard: { position: 'absolute', top: -3, right: -3, width: 11, height: 11, borderRadius: 6 },
   meta: { fontFamily: 'Menlo', fontSize: 11, paddingHorizontal: 4 },
   catchUpWrap: { position: 'absolute', bottom: 200, alignSelf: 'center' },
-  catchUp: { height: 40, paddingHorizontal: 18, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  dock: { alignItems: 'center', paddingTop: 12, paddingBottom: 16, paddingHorizontal: 24, borderTopWidth: StyleSheet.hairlineWidth, gap: 8 },
-  radioFace: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 20, width: '100%', maxWidth: 600, height: 128, paddingHorizontal: 24, borderRadius: 24, borderWidth: 1 },
-  grilleRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16 },
+  catchUp: {
+    height: 40,
+    paddingHorizontal: 18,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden'
+  },
+  dock: {
+    alignItems: 'center',
+    paddingTop: 12,
+    paddingBottom: 16,
+    paddingHorizontal: 24,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8
+  },
+  radioFace: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 20,
+    width: '100%',
+    maxWidth: 600,
+    height: 128,
+    paddingHorizontal: 24,
+    borderRadius: 24,
+    borderWidth: 1
+  },
+  grilleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 16
+  },
   grille: { width: 72, gap: 4 },
   grilleLine: { height: 3, borderRadius: 2, backgroundColor: 'rgba(0,0,0,0.18)' },
-  key: { width: 84, height: 84, borderRadius: 42, alignItems: 'center', justifyContent: 'center', shadowColor: '#ff5a1f', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 6 } },
+  key: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#ff5a1f',
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 6 }
+  },
   keyText: { color: '#fff', fontSize: 26 },
   readout: { width: 180, padding: 10, borderRadius: 12, backgroundColor: '#1f2420', gap: 6 },
   readoutText: { fontFamily: 'Menlo', fontSize: 12, color: '#b9f5c6' },
@@ -1063,7 +1317,12 @@ const styles = StyleSheet.create({
   members: { borderRadius: 16, borderWidth: 1, paddingHorizontal: 12 },
   memberRow: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 48 },
   led: { width: 9, height: 9, borderRadius: 5 },
-  avatar: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  avatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
   avatarText: { color: '#fff', fontSize: 11, fontWeight: '600' }
 })
-

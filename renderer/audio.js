@@ -1,7 +1,7 @@
 import { fromBase64 } from './bytes.js'
 
-// Opus in WebM: Chromium's MediaRecorder emits no MP4 slices while recording,
-// which a streaming note depends on. MP4 stays as a fallback.
+// The fallback format: Chromium's MediaRecorder emits no MP4 slices while
+// recording, which a streaming note depends on, so Opus in WebM
 const MIME = ['audio/webm;codecs=opus', 'audio/mp4'].find((type) =>
   window.MediaRecorder.isTypeSupported(type)
 )
@@ -24,84 +24,171 @@ export async function requestMicrophone() {
 
 // Records while the talk key is held. Reports the input level as it goes and
 // returns the note's waveform (48 bars) when it stops.
+// Records while the talk key is held. Reports the input level as it goes,
+// hands each ~250ms of encoded audio to `ondata(bytes, mime)` in order, and
+// returns the note's waveform (48 bars) when it stops.
+//
+// Notes are AAC in ADTS frames, encoded with WebCodecs, because every device
+// can play AAC: Chromium (live through MediaSource, or as a file) and iPadOS.
+// Where WebCodecs can't encode AAC, it falls back to MediaRecorder and Opus.
 export class Recorder {
   constructor() {
     this.stream = null
-    this.recorder = null
-    this.analyser = null
-    this.samples = []
-    this.chunks = []
-    this.startedAt = 0
-    this.frame = 0
+    this.session = null
   }
 
-  // `ondata(bytes, mime)` receives each 250ms slice as it is recorded, in order
   async start(onlevel, ondata = null) {
-    if (this.recorder) return
+    if (this.session) return
     if (this.stream === null) {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       })
     }
 
+    const session = {
+      startedAt: Date.now(),
+      samples: [],
+      chunks: [],
+      frame: 0,
+      sending: Promise.resolve(),
+      stop: null
+    }
+    this.session = session
+
+    // Input level for the meter and the waveform
     const ctx = audioContext()
     const source = ctx.createMediaStreamSource(this.stream)
-    this.analyser = ctx.createAnalyser()
-    this.analyser.fftSize = 512
-    source.connect(this.analyser)
-    const buffer = new Uint8Array(this.analyser.fftSize)
-
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 512
+    source.connect(analyser)
+    const buffer = new Uint8Array(analyser.fftSize)
     const tick = () => {
-      this.analyser.getByteTimeDomainData(buffer)
+      analyser.getByteTimeDomainData(buffer)
       let sum = 0
       for (const v of buffer) sum += ((v - 128) / 128) ** 2
       const level = Math.min(1, Math.sqrt(sum / buffer.length) * 4)
-      this.samples.push(level)
-      onlevel(level, Date.now() - this.startedAt)
-      this.frame = requestAnimationFrame(tick)
+      session.samples.push(level)
+      onlevel(level, Date.now() - session.startedAt)
+      session.frame = requestAnimationFrame(tick)
+    }
+    tick()
+
+    const emit = (bytes, mime) => {
+      session.chunks.push(bytes)
+      if (ondata) session.sending = session.sending.then(() => ondata(bytes, mime))
     }
 
-    this.samples = []
-    this.chunks = []
-    this.recorder = new window.MediaRecorder(this.stream, {
-      mimeType: MIME,
-      audioBitsPerSecond: 32000
-    })
-    let sending = Promise.resolve()
-    const mime = this.recorder.mimeType || MIME
-    this.recorder.ondataavailable = (e) => {
-      if (e.data.size === 0) return
-      this.chunks.push(e.data)
-      if (ondata) {
-        sending = sending.then(async () => ondata(new Uint8Array(await e.data.arrayBuffer()), mime))
-      }
-    }
-    this.sending = () => sending
-    this.startedAt = Date.now()
-    this.recorder.start(250)
-    tick()
+    if (await canEncodeAac()) startAac(this.stream, session, emit)
+    else startMediaRecorder(this.stream, session, emit)
   }
 
-  stop() {
-    const recorder = this.recorder
-    if (recorder === null) return Promise.resolve(null)
-    this.recorder = null
-    cancelAnimationFrame(this.frame)
-    const duration = Date.now() - this.startedAt
+  async stop() {
+    const session = this.session
+    if (session === null) return null
+    this.session = null
+    cancelAnimationFrame(session.frame)
+    const duration = Date.now() - session.startedAt
+    const mime = await session.stop()
+    const blob = new Blob(session.chunks, { type: mime })
+    return {
+      sent: session.sending,
+      duration,
+      waveform: bucket(session.samples, 48),
+      url: URL.createObjectURL(blob),
+      mime
+    }
+  }
+}
 
-    return new Promise((resolve) => {
+const AAC = { codec: 'mp4a.40.2', bitrate: 48000, aac: { format: 'adts' } }
+let aacSupport = null
+
+function canEncodeAac() {
+  if (aacSupport) return aacSupport
+  aacSupport =
+    typeof window.AudioEncoder === 'undefined' ||
+    typeof window.MediaStreamTrackProcessor === 'undefined'
+      ? Promise.resolve(false)
+      : window.AudioEncoder.isConfigSupported({ ...AAC, sampleRate: 48000, numberOfChannels: 1 })
+          .then((r) => r.supported)
+          .catch(() => false)
+  return aacSupport
+}
+
+function startAac(stream, session, emit) {
+  const track = stream.getAudioTracks()[0].clone()
+  const reader = new window.MediaStreamTrackProcessor({ track }).readable.getReader()
+  let pending = []
+  let encoder = null
+
+  const flush = () => {
+    if (pending.length === 0) return
+    const total = pending.reduce((n, b) => n + b.byteLength, 0)
+    const bytes = new Uint8Array(total)
+    let offset = 0
+    for (const b of pending) {
+      bytes.set(b, offset)
+      offset += b.byteLength
+    }
+    pending = []
+    emit(bytes, 'audio/aac')
+  }
+  const timer = setInterval(flush, 250)
+
+  const reading = (async () => {
+    while (true) {
+      const { value: frame, done } = await reader.read()
+      if (done) break
+      if (encoder === null) {
+        // Configure from the first frame so the rate and channels match the mic
+        encoder = new window.AudioEncoder({
+          output: (chunk) => {
+            const bytes = new Uint8Array(chunk.byteLength)
+            chunk.copyTo(bytes)
+            pending.push(bytes)
+          },
+          error: (err) => console.error('[recorder]', err)
+        })
+        encoder.configure({
+          ...AAC,
+          sampleRate: frame.sampleRate,
+          numberOfChannels: frame.numberOfChannels
+        })
+      }
+      encoder.encode(frame)
+      frame.close()
+    }
+  })()
+
+  session.stop = async () => {
+    await reader.cancel()
+    await reading
+    track.stop()
+    if (encoder) {
+      await encoder.flush()
+      encoder.close()
+    }
+    clearInterval(timer)
+    flush()
+    return 'audio/aac'
+  }
+}
+
+function startMediaRecorder(stream, session, emit) {
+  const recorder = new window.MediaRecorder(stream, { mimeType: MIME, audioBitsPerSecond: 32000 })
+  const mime = recorder.mimeType || MIME
+  recorder.ondataavailable = async (e) => {
+    if (e.data.size > 0) emit(new Uint8Array(await e.data.arrayBuffer()), mime)
+  }
+  recorder.start(250)
+
+  session.stop = () =>
+    new Promise((resolve) => {
       let finished = false
       const finish = () => {
         if (finished) return
         finished = true
-        const blob = new Blob(this.chunks, { type: recorder.mimeType || MIME })
-        resolve({
-          sent: this.sending(),
-          duration,
-          waveform: bucket(this.samples, 48),
-          url: URL.createObjectURL(blob),
-          mime: blob.type
-        })
+        resolve(mime)
       }
       recorder.onstop = finish
       // Chromium can drop the stop event when the window is hidden; don't hang
@@ -109,7 +196,6 @@ export class Recorder {
       if (recorder.state !== 'inactive') recorder.stop()
       else finish()
     })
-  }
 }
 
 function bucket(samples, n) {

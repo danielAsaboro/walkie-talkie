@@ -24,6 +24,18 @@ npm run e2e:p2p  # three real app instances over Hyperswarm: Ada creates a chann
                  # Bayo joins and replies, Ada quits, Chidi joins and still gets Ada's note via Bayo
 ```
 
+### Mac and iPad
+
+The iPad app is in `mobile/` (Expo + react-native-bare-kit) and runs the same `workers/lib` backend in a Bare worklet.
+
+```sh
+cd mobile && npm run bundle            # worklet bundle + native addons
+cd ios && xcodebuild -workspace WalkieTalkie.xcworkspace -scheme WalkieTalkie \
+  -configuration Release -sdk iphonesimulator -derivedDataPath build IPHONEOS_DEPLOYMENT_TARGET=15.1 build
+```
+
+Then start the Mac side with `WT_E2E_ROLE=mac` (see `renderer/e2e-p2p.js`), join its invite on the iPad and talk. Every device records AAC so every device can play every note.
+
 ## Run it
 
 ```sh
