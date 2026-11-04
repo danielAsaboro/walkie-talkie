@@ -449,18 +449,20 @@ function ChannelView(props: {
             <Text style={[styles.small, { color: t.text2 }]}>{statusText(channel)}</Text>
           </View>
         </View>
-        <Pressable
-          accessibilityLabel='Replay the conversation'
-          onPress={() =>
-            channel.notes.filter((n) => n.ended).forEach((n) => play(channel.id, n, props.onplay))
-          }
-          style={styles.headerButton}
-        >
-          <Icon name='replay' size={22} color={t.text2} />
-        </Pressable>
-        <Pressable onPress={() => props.openSheet('info')} style={styles.headerButton}>
-          <Icon name='info' size={22} color={t.text2} />
-        </Pressable>
+        <View style={styles.row}>
+          <Pressable
+            accessibilityLabel='Replay the conversation'
+            onPress={() =>
+              channel.notes.filter((n) => n.ended).forEach((n) => play(channel.id, n, props.onplay))
+            }
+            style={styles.headerButton}
+          >
+            <Icon name='replay' size={22} color={t.text2} />
+          </Pressable>
+          <Pressable onPress={() => props.openSheet('info')} style={styles.headerButton}>
+            <Icon name='info' size={22} color={t.text2} />
+          </Pressable>
+        </View>
       </View>
 
       <FlatList
