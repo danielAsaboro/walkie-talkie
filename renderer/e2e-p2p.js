@@ -291,7 +291,32 @@ const mac = [
   ]
 ]
 
-export const steps = { ada, bayo, chidi, dami, mac }[
+// No-internet mode in the real app: host the local network from Settings
+const lan = [
+  ['Onboards', () => onboard('Host')],
+  [
+    'Hosts a local network from Settings',
+    async () => {
+      await click('.profile')
+      await see('Local network', 10000)
+      await click('.local-net .btn', 'Host')
+      await until(
+        () => /Hosting on \d+\.\d+\.\d+\.\d+/.test(text()),
+        'hosting with a LAN address',
+        20000
+      )
+    }
+  ],
+  [
+    'Stops hosting',
+    async () => {
+      await click('.local-net .btn', 'Stop')
+      await see('For crews on one Wi-Fi', 10000)
+    }
+  ]
+]
+
+export const steps = { ada, bayo, chidi, dami, mac, lan }[
   new URLSearchParams(location.search).get('role')
 ]
 

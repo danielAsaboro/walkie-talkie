@@ -16,4 +16,4 @@
 
 **Autobase.** Every member only ever appends to their own log, and nobody edits shared state, so there is nothing to linearise. Autobase becomes the right tool if a channel gets shared mutable state: renaming the channel, removing a member, or pinned messages.
 
-**blind-peering.** A blind peer would keep notes alive while every member is offline at once. It's the next step, not done yet.
+**blind-peering.** Walkie Talkie has its own blind courier instead: a carry invite holds only the topic, so the device replicates every encrypted log but has no key (`Room.carryInvite`, tested in `test/room.test.js` and by a fourth instance in `npm run e2e:p2p`). Hosted blind peers would add always-on storage on top.

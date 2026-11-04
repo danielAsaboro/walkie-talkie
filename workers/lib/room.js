@@ -75,7 +75,9 @@ class Room extends ReadyResource {
       this.store = store.namespace(crypto.hash([STORAGE, this.roomKey]))
     }
     this.id = b4a.toString(this.topic, 'hex').slice(0, 16)
-    this.swarm = swarm
+    this.swarm = swarm // the internet swarm; joinPeer dialling uses its keys
+    this.swarms = [] // it, plus a local-network swarm in no-internet mode
+    this.discoveries = []
     this.name = opts.name || 'Anonymous'
     this.title = opts.title || null
     // { drive, driveKey } of this device's profile Hyperdrive (see backend.js)
@@ -179,9 +181,8 @@ class Room extends ReadyResource {
     for await (const { value } of this.notesDb.createReadStream()) this._load(value)
     for (const member of this.courier ? known : [this.members[0], ...known]) this._tail(member)
 
-    this.swarm.on('connection', this._onconnection)
-    for (const conn of this.swarm.connections) this._attach(conn)
-    this.discovery = this.swarm.join(this.topic, { server: true, client: true })
+    this.addSwarm(this.swarm)
+    this.discovery = this.discoveries[0]
 
     // Flip from "looking for peers" to "offline" if nobody turns up
     this._searchTimer = setTimeout(() => this.emit('peers', this.peers), SEARCH_WINDOW + 100)
@@ -194,7 +195,7 @@ class Room extends ReadyResource {
       if (this.peers > 0) return
       this._lookups++
       if (this._lookups > 12 && this._lookups % 6 !== 0) return // then every 30s
-      this.discovery.refresh({ client: true, server: true }).catch(() => {})
+      for (const d of this.discoveries) d.refresh({ client: true, server: true }).catch(() => {})
     }, 5000)
   }
 
@@ -202,14 +203,25 @@ class Room extends ReadyResource {
     clearTimeout(this._searchTimer)
     clearInterval(this._lookup)
     clearTimeout(this._delivery)
-    this.swarm.removeListener('connection', this._onconnection)
-    if (this.discovery) await this.swarm.leave(this.topic)
+    for (const swarm of this.swarms) {
+      swarm.removeListener('connection', this._onconnection)
+      await swarm.leave(this.topic)
+    }
     for (const peer of this.dialled) this.swarm.leavePeer(b4a.from(peer, 'hex'))
     for (const channel of this.channels) channel.close()
     for (const member of this.members) if (member.stream) member.stream.destroy()
     await this._appending
     await this.index.close()
     await this.store.close()
+  }
+
+  // Join this channel on another swarm too (the local network's, see local.js)
+  addSwarm(swarm) {
+    if (this.swarms.includes(swarm)) return
+    this.swarms.push(swarm)
+    swarm.on('connection', this._onconnection)
+    for (const conn of swarm.connections) this._attach(conn)
+    this.discoveries.push(swarm.join(this.topic, { server: true, client: true }))
   }
 
   async rename(name) {

@@ -17,6 +17,7 @@ const Hyperdrive = require('hyperdrive')
 const crypto = require('hypercore-crypto')
 const b4a = require('b4a')
 const Room = require('./room')
+const LocalNet = require('./local')
 
 module.exports = function backend({ pipe, store, swarm, onraw = null }) {
   const settings = new Hyperbee(store.get({ name: 'settings' }), {
@@ -25,6 +26,14 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
   })
 
   const rooms = new Map()
+  // No-internet mode: a second swarm over the local network (see local.js)
+  const local = new LocalNet()
+  local.on('swarm', (localSwarm) => {
+    localSwarm.on('connection', (conn) => store.replicate(conn))
+    localSwarm.on('connection', () => scheduleState())
+    for (const room of rooms.values()) room.addSwarm(localSwarm)
+    scheduleState()
+  })
   const drives = new Map() // profile drive key (hex) -> { drive, avatar }
   let profile = null
   let own = null // this device's profile drive
@@ -69,6 +78,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     }
     const encryptionKey = b4a.from(secret.value, 'hex')
     own = await openDrive(null, encryptionKey)
+    local.listen()
     for await (const { value } of settings.createReadStream({ gt: 'channels/', lt: 'channels0' })) {
       await openRoom(value.invite, value.title)
     }
@@ -81,6 +91,13 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     switch (message.type) {
       case 'hello':
         sentVersions.clear() // a fresh window needs every note once
+        return sendState()
+      case 'local-host':
+        await local.host()
+        return sendState()
+      case 'local-stop':
+        await local.close()
+        local.listen()
         return sendState()
       case 'set-avatar':
         await own.drive.put('/avatar.jpg', b4a.from(message.data, 'base64'))
@@ -144,6 +161,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
       profile: { drive: own.drive.key, driveKey: own.drive.encryptionKey }
     })
     rooms.set(room.id, room)
+    if (local.swarm) room.addSwarm(local.swarm)
 
     const changed = () => scheduleState()
     room.on('error', (err) => send({ type: 'error', message: err.message }))
@@ -245,7 +263,12 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
               randomized: !!dht.randomized,
               host: dht.host || null,
               port: dht.port || null,
-              connections: swarm.connections.size
+              connections: swarm.connections.size,
+              local: {
+                role: local.role, // 'host', 'member' or null
+                host: local.bootstrap ? local.bootstrap.host : null,
+                connections: local.swarm ? local.swarm.connections.size : 0
+              }
             }
           : null
       }
@@ -264,6 +287,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
       clearTimeout(snapshot)
       for (const room of rooms.values()) await room.close()
       for (const { drive } of drives.values()) await drive.close()
+      await local.close()
       await settings.close()
     }
   }

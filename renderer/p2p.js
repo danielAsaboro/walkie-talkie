@@ -141,6 +141,14 @@ export const backend = {
     send({ type: 'set-avatar', data })
   },
 
+  localHost() {
+    send({ type: 'local-host' })
+  },
+
+  localStop() {
+    send({ type: 'local-stop' })
+  },
+
   open(id) {
     write('active', id)
     patch({ activeId: id })

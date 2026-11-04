@@ -1536,3 +1536,20 @@ img.avatar {
   width: 280px;
   text-align: left;
 }
+
+.local-net {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.local-net > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

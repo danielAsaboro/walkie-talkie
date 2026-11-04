@@ -1126,6 +1126,34 @@ function SettingsSheet({ state, close }) {
       <dt>Version</dt>
       <dd class="mono">${window.bridge?.pkg?.().version || '0.1.0'}</dd>
     </dl>
+    ${
+      state.network &&
+      state.network.local &&
+      html`<div class="local-net">
+        <div>
+          <strong>Local network</strong>
+          <span class="muted">
+            ${
+              state.network.local.role === 'host'
+                ? `Hosting on ${state.network.local.host} · ${state.network.local.connections} connected`
+                : state.network.local.role === 'member'
+                  ? `Joined ${state.network.local.host} · ${state.network.local.connections} connected`
+                  : 'For crews on one Wi-Fi or hotspot with no internet'
+            }
+          </span>
+        </div>
+        ${
+          state.network.local.role === 'host'
+            ? html`<button type="button" class="btn small" onClick=${() => backend.localStop()}>
+                Stop
+              </button>`
+            : state.network.local.role === null &&
+              html`<button type="button" class="btn small" onClick=${() => backend.localHost()}>
+                Host
+              </button>`
+        }
+      </div>`
+    }
     <div class="actions end">
       <button type="button" class="btn ghost" onClick=${close}>Cancel</button>
       <button class="btn primary" disabled=${!name.trim()}>Save</button>
