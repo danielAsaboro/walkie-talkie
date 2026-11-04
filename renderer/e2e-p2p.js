@@ -77,6 +77,20 @@ const ada = [
     }
   ],
   [
+    'Ada hands out a carry invite from channel info',
+    async () => {
+      await click('[title="Channel info"]')
+      const codes = await until(
+        () => $$('.sheet .invite code').length === 2 && $$('.sheet .invite code'),
+        'carry invite'
+      )
+      const carry = codes[1].innerText.replace(/\s/g, '').replace('carry-', 'carry-')
+      await click('.sheet .btn', 'Done')
+      if (!carry.startsWith('carry-')) throw new Error('Not a carry invite: ' + carry)
+      return { publish: { carry } }
+    }
+  ],
+  [
     'Ada sees Bayo join and come in reach',
     async () => {
       await see('1 of 1 in reach', 90000)
@@ -90,7 +104,11 @@ const ada = [
       return { publish: { adaTalked: true } }
     }
   ],
-  ['Ada sees her note delivered', () => see('Delivered to 1', 30000)],
+  // Bayo, and the courier Dami once it has caught up, hold it
+  [
+    'Ada sees her note delivered',
+    () => until(() => /Delivered to [12]/.test(text()), 'delivery', 30000)
+  ],
   [
     'Ada hears Bayo reply',
     async () => {
@@ -100,6 +118,39 @@ const ada = [
     }
   ],
   ['Ada goes offline', async () => ({ publish: { adaGone: true } })]
+]
+
+// Dami holds only a carry invite: relays the crew's logs, can't listen
+const dami = [
+  ['Dami onboards', () => onboard('Dami')],
+  [
+    'Dami joins as a courier with the carry invite',
+    async () => {
+      const carry = await shared('carry', 120000)
+      await click('.blank .btn', 'Join with invite')
+      await type('.sheet input', carry)
+      await click('.sheet .btn.primary', 'Join')
+      await until(() => !$('.sheet'), 'join to finish', 15000)
+      await see("You're carrying this crew's notes", 15000)
+      if ($('.radio-dock')) throw new Error('A courier should have no talk key')
+    }
+  ],
+  [
+    "Dami carries Ada's encrypted log without being able to play it",
+    async () => {
+      await shared('adaTalked', 120000)
+      await until(
+        () => {
+          const dd = [...document.querySelectorAll('.carried dd')]
+          return dd.length && Number(dd[1].innerText) > 0
+        },
+        'carried blocks',
+        60000
+      )
+      if ($('.note')) throw new Error('A courier should list no notes')
+    }
+  ],
+  ['Dami stays online until Chidi has the note', () => shared('chidiDone', 300000)]
 ]
 
 const bayo = [
@@ -240,7 +291,9 @@ const mac = [
   ]
 ]
 
-export const steps = { ada, bayo, chidi, mac }[new URLSearchParams(location.search).get('role')]
+export const steps = { ada, bayo, chidi, dami, mac }[
+  new URLSearchParams(location.search).get('role')
+]
 
 const pageErrors = []
 window.addEventListener('error', (e) => pageErrors.push(e.message))

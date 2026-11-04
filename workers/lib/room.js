@@ -8,6 +8,8 @@ const messages = require('./messages')
 const { Bitset, RowList, NoteTable, WAVE } = require('./table')
 
 const [TOPIC, ENCRYPTION, STORAGE] = crypto.namespace('walkie-talkie', 3)
+const CARRY = 'carry-'
+const NOBODY = b4a.alloc(32) // the "own log" a courier announces: none
 
 // A note newer than this is played as it arrives. Older ones wait in the list.
 const LIVE_WINDOW = 5000
@@ -29,13 +31,26 @@ class Room extends ReadyResource {
     return id.encode(crypto.randomBytes(32))
   }
 
+  // A carry invite lets a device relay a channel without being able to
+  // listen: it names the topic, which finds the crew and their logs, but not
+  // the room key that the encryption key is derived from
+  static carryInvite(invite) {
+    return CARRY + id.encode(crypto.hash([TOPIC, id.decode(invite)]))
+  }
+
+  static isCarry(invite) {
+    return invite.startsWith(CARRY)
+  }
+
   static normalize(invite) {
+    if (Room.isCarry(invite)) return CARRY + id.encode(id.decode(invite.slice(CARRY.length)))
     return id.encode(id.decode(invite))
   }
 
   static isInvite(invite) {
     try {
-      return id.decode(invite).byteLength === 32
+      const key = Room.isCarry(invite) ? invite.slice(CARRY.length) : invite
+      return id.decode(key).byteLength === 32
     } catch {
       return false
     }
@@ -44,13 +59,22 @@ class Room extends ReadyResource {
   constructor(store, swarm, opts = {}) {
     super()
 
-    this.roomKey = id.decode(opts.invite)
-    this.invite = id.encode(this.roomKey)
-    this.topic = crypto.hash([TOPIC, this.roomKey])
+    // A courier holds only the topic: it replicates every log, decrypts none
+    this.courier = Room.isCarry(opts.invite)
+    if (this.courier) {
+      this.roomKey = null
+      this.topic = id.decode(opts.invite.slice(CARRY.length))
+      this.invite = Room.normalize(opts.invite)
+      this.encryptionKey = null
+      this.store = store.namespace(crypto.hash([STORAGE, this.topic]))
+    } else {
+      this.roomKey = id.decode(opts.invite)
+      this.invite = id.encode(this.roomKey)
+      this.topic = crypto.hash([TOPIC, this.roomKey])
+      this.encryptionKey = crypto.hash([ENCRYPTION, this.roomKey])
+      this.store = store.namespace(crypto.hash([STORAGE, this.roomKey]))
+    }
     this.id = b4a.toString(this.topic, 'hex').slice(0, 16)
-    this.encryptionKey = crypto.hash([ENCRYPTION, this.roomKey])
-
-    this.store = store.namespace(crypto.hash([STORAGE, this.roomKey]))
     this.swarm = swarm
     this.name = opts.name || 'Anonymous'
     this.title = opts.title || null
@@ -96,7 +120,7 @@ class Room extends ReadyResource {
   _refreshOnline() {
     this.online.clear()
     for (const channel of this.channels) {
-      if (!channel.paired || channel.remote === null) continue
+      if (!channel.paired || !channel.remote) continue
       const i = this._memberIndex(channel.remote)
       if (i !== -1) this.online.set(i)
     }
@@ -128,7 +152,7 @@ class Room extends ReadyResource {
 
     const title = await this.meta.get('title')
     if (title) this.title = title.value
-    else if (this.title) {
+    else if (this.title && !this.courier) {
       // The creator names the channel in its own log, so joiners learn it
       await this._append({ type: messages.CHANNEL, name: this.title })
       await this.meta.put('title', this.title)
@@ -136,7 +160,7 @@ class Room extends ReadyResource {
 
     const self = await this.meta.get('self')
     const drive = this.profile ? b4a.toString(this.profile.drive, 'hex') : null
-    if (!self || self.value.name !== this.name || self.value.drive !== drive) {
+    if (!this.courier && (!self || self.value.name !== this.name || self.value.drive !== drive)) {
       await this._appendProfile()
     }
 
@@ -153,7 +177,7 @@ class Room extends ReadyResource {
     }
     // The one full read of the notes index, before any log is tailed
     for await (const { value } of this.notesDb.createReadStream()) this._load(value)
-    for (const member of [this.members[0], ...known]) this._tail(member)
+    for (const member of this.courier ? known : [this.members[0], ...known]) this._tail(member)
 
     this.swarm.on('connection', this._onconnection)
     for (const conn of this.swarm.connections) this._attach(conn)
@@ -432,11 +456,24 @@ class Room extends ReadyResource {
   }
 
   _voiceLog(opts) {
+    // A courier can't decrypt, so it handles blocks as opaque bytes
+    if (this.courier) return this.store.get(opts)
     return this.store.get({
       ...opts,
       valueEncoding: messages.block,
       encryption: { key: this.encryptionKey }
     })
+  }
+
+  // What a courier can know without the key: how much it carries
+  carrying() {
+    let blocks = 0
+    let bytes = 0
+    for (let i = 1; i < this.members.length; i++) {
+      blocks += this.members[i].core.contiguousLength
+      bytes += this.members[i].core.byteLength
+    }
+    return { logs: this.members.length - 1, blocks, bytes }
   }
 
   _enqueue(fn) {
@@ -460,7 +497,7 @@ class Room extends ReadyResource {
       onopen: () => {
         channel.paired = true
         this._refreshOnline()
-        channel.keys.send({ self: this.local.key, keys: this._knownKeys() })
+        channel.keys.send({ self: this._self(), keys: this._knownKeys() })
         this.emit('peers', this.peers)
       },
       onclose: () => {
@@ -477,7 +514,8 @@ class Room extends ReadyResource {
       encoding: messages.keys,
       onmessage: ({ self, keys }) => {
         const first = channel.remote === null
-        if (first) channel.remote = b4a.toString(self, 'hex')
+        // A courier names no log of its own: it's a peer, not a member
+        if (first) channel.remote = b4a.equals(self, NOBODY) ? '' : b4a.toString(self, 'hex')
         // Follow any new logs first, so the sender is a known member by then
         this._onkeys(keys)
           .then(() => {
@@ -494,7 +532,12 @@ class Room extends ReadyResource {
   }
 
   _knownKeys() {
-    return this.members.map((member) => member.core.key)
+    const members = this.courier ? this.members.slice(1) : this.members
+    return members.map((member) => member.core.key)
+  }
+
+  _self() {
+    return this.courier ? NOBODY : this.local.key
   }
 
   async _onkeys(keys) {
@@ -509,7 +552,7 @@ class Room extends ReadyResource {
     if (!learned) return
     const all = this._knownKeys()
     for (const channel of this.channels) {
-      if (channel.paired) channel.keys.send({ self: this.local.key, keys: all })
+      if (channel.paired) channel.keys.send({ self: this._self(), keys: all })
     }
   }
 
@@ -564,6 +607,12 @@ class Room extends ReadyResource {
     // Download every block, not just the ones we play: this copy is what we
     // hand to members who were offline when the note was recorded.
     if (core !== this.local) core.download({ start: 0, end: -1 })
+
+    // A courier only carries: download everything, read nothing
+    if (this.courier) {
+      core.on('download', () => this.emit('carried'))
+      return
+    }
 
     const cursor = await this.cursors.get(member.key)
     let seq = cursor === null ? 0 : cursor.value

@@ -148,6 +148,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     const changed = () => scheduleState()
     room.on('error', (err) => send({ type: 'error', message: err.message }))
     room.on('peers', changed)
+    room.on('carried', changed)
     room.on('member', (member) => {
       if (member.drive && !member.self) {
         openDrive(member.drive.key, member.drive.driveKey).catch(() => {})
@@ -216,7 +217,11 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     for (const room of rooms.values()) {
       channels.push({
         id: room.id,
-        name: room.title || 'Joining channel',
+        name: room.title || (room.courier ? 'Carried channel' : 'Joining channel'),
+        courier: room.courier,
+        // Full members can hand out a carry invite; couriers see what they hold
+        carry: room.courier ? null : Room.carryInvite(room.invite),
+        carrying: room.courier ? room.carrying() : null,
         invite: room.invite,
         status: room.status,
         members: room

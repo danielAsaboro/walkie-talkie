@@ -1531,3 +1531,8 @@ img.avatar {
 .channel.replaying .timeline {
   padding-top: 144px;
 }
+
+.facts.carried {
+  width: 280px;
+  text-align: left;
+}

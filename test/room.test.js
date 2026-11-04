@@ -117,6 +117,39 @@ test('members remember each other and dial directly over HyperDHT', async (t) =>
   t.is(stored.value.peer, bayoDevice, 'and keeps it in the members sub-index')
 })
 
+test('a blind courier carries notes it cannot read', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  const courier = await peer(t, testnet, Room.carryInvite(invite), 'Courier')
+  await connected(a.room, courier.room)
+  t.ok(courier.room.courier, 'joined as a courier')
+
+  await talk(a.room, ['over', 'the', 'river'])
+  const ada = b4a.toString(a.room.key, 'hex')
+  // Wait until the courier holds all of Ada's log
+  while (
+    !courier.room.members.some(
+      (m) => m.key === ada && m.core.contiguousLength === a.room.local.length
+    )
+  ) {
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  t.is(courier.room.notes().length, 0, 'the courier has no notes it can list')
+  const carried = courier.room.members.find((m) => m.key === ada)
+  const raw = await carried.core.get(2)
+  t.absent(b4a.includes(raw, 'the'), 'and only ciphertext')
+
+  // Ada leaves. Chidi has never met her, and only the courier is around.
+  await a.close()
+  const c = await peer(t, testnet, invite, 'Chidi')
+  const note = await waitForNote(c.room, (n) => n.ended && n.from === ada)
+  t.ok(note.relayed, "Chidi gets Ada's note through the courier")
+  const { data } = await c.room.audio(note.id)
+  t.is(b4a.toString(data), 'overtheriver')
+})
+
 test('notes, heard flags and waveforms survive a restart', async (t) => {
   const store = new Corestore(await t.tmp())
   const swarm = {

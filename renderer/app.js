@@ -362,7 +362,55 @@ function statusText(ch) {
   return `${online} of ${ch.members.length} in reach`
 }
 
+// A courier's channel: it holds the crew's encrypted logs and passes them on,
+// but has no key to play them, so there's no timeline and no talk key
+function Carrying({ channel, openSheet }) {
+  const c = channel.carrying || { logs: 0, blocks: 0, bytes: 0 }
+  return html`<div class="channel">
+    <header class="bar glass">
+      <div class="drag bar-drag" />
+      <div class="bar-title">
+        <h1>${channel.name}</h1>
+        <span class="bar-status"
+          ><${Led} status=${ledFor(channel)} />
+          ${channel.status === 'live' ? 'Passing notes on' : statusText(channel)}</span
+        >
+      </div>
+      <div class="bar-end">
+        <button class="icon-btn" title="Channel info" onClick=${() => openSheet('info')}>
+          <${Icon} name="info" size=${18} />
+        </button>
+      </div>
+    </header>
+    <div class="center-screen">
+      <div class="blank">
+        <${Radio} size="small" status=${ledFor(channel)} />
+        <h2>You're carrying this crew's notes</h2>
+        <p>
+          They stay encrypted on this Mac. You pass them on to anyone in the crew you meet, but you
+          can't play them.
+        </p>
+        <dl class="facts carried">
+          <dt>Members' logs</dt>
+          <dd class="mono">${c.logs}</dd>
+          <dt>Blocks held</dt>
+          <dd class="mono">${c.blocks}</dd>
+          <dt>Size</dt>
+          <dd class="mono">${formatBytes(c.bytes)}</dd>
+        </dl>
+      </div>
+    </div>
+  </div>`
+}
+
+function formatBytes(n) {
+  if (n < 1024) return n + ' B'
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+  return (n / 1024 / 1024).toFixed(1) + ' MB'
+}
+
 function Channel({ channel, mic, openSheet, say, demo }) {
+  if (channel.courier) return html`<${Carrying} channel=${channel} openSheet=${openSheet} />`
   const list = useRef(null)
   const current = usePlayer()
   const live = channel.notes.find((n) => n.status === 'live')
@@ -959,7 +1007,7 @@ function JoinSheet({ close }) {
   </form>`
 }
 
-function InviteCode({ code, say }) {
+function InviteCode({ code, say, label = 'Copy invite' }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
     await writeClipboard(code)
@@ -968,9 +1016,11 @@ function InviteCode({ code, say }) {
     setTimeout(() => setCopied(false), 1600)
   }
   return html`<div class="invite">
-    <code>${code.match(/.{1,4}/g).join(' ')}</code>
+    <code
+      >${(code.startsWith('carry-') ? 'carry- ' + code.slice(6) : code).match(/.{1,4}/g).join(' ')}</code
+    >
     <button class="btn" onClick=${copy}>
-      <${Icon} name=${copied ? 'check' : 'copy'} /> ${copied ? 'Copied' : 'Copy invite'}
+      <${Icon} name=${copied ? 'check' : 'copy'} /> ${copied ? 'Copied' : label}
     </button>
   </div>`
 }
@@ -981,9 +1031,16 @@ function InfoSheet({ channel, close, say, state }) {
     <h2>${channel.name}</h2>
     <span class="bar-status"><${Led} status=${ledFor(channel)} /> ${statusText(channel)}</span>
     <div class="group">
-      <div class="group-label">Invite</div>
+      <div class="group-label">${channel.courier ? 'Carry invite' : 'Invite'}</div>
       <${InviteCode} code=${channel.invite} say=${say} />
     </div>
+    ${
+      channel.carry &&
+      html`<div class="group">
+        <div class="group-label">Carry invite · relays this channel, can't listen</div>
+        <${InviteCode} code=${channel.carry} say=${say} label="Copy carry invite" />
+      </div>`
+    }
     <div class="group">
       <div class="group-label">Members</div>
       <ul class="members">
