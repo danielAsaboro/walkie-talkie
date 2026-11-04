@@ -185,6 +185,26 @@ export const steps = [
     }
   ],
   [
+    'Replay stitches the channel into one track',
+    async () => {
+      await click('[title="Replay the conversation"]')
+      await until(() => $('.replay'), 'replay bar')
+      await until(
+        () => $('.replay .mono') && $('.bubble.replaying'),
+        'track playing with the speaker highlighted',
+        15000
+      )
+      if (
+        !byText('.replay .btn', 'Save as audio') ||
+        byText('.replay .btn', 'Save as audio').disabled
+      ) {
+        throw new Error('Save is not available')
+      }
+      await click('.replay [title="Close"]')
+      if ($('.replay')) throw new Error('Replay bar still open')
+    }
+  ],
+  [
     'Holding the talk key records and sends a note',
     async () => {
       const before = $$('.note.mine').length
@@ -234,7 +254,7 @@ export const steps = [
   [
     'Leaving needs a confirmation, then removes the channel',
     async () => {
-      await click('.bar .icon-btn')
+      await click('[title="Channel info"]')
       await click('.sheet .btn', 'Leave channel')
       await see('delete this channel')
       await click('.sheet .btn', 'Keep')

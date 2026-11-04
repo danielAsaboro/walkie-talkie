@@ -14,6 +14,7 @@ const useMock = new URLSearchParams(location.search).has('mock')
 const { backend, SCENARIOS } = await import(useMock ? './mock.js' : './p2p.js')
 import { Recorder, playNote, requestMicrophone } from './audio.js'
 import { Icon, Mark } from './icons.js'
+import { buildTrack, playTrack, toWav, formatClock as clock } from './replay.js'
 
 const recorder = new Recorder()
 const SHORTEST = 400
@@ -366,6 +367,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
   const current = usePlayer()
   const live = channel.notes.find((n) => n.status === 'live')
   const unheard = channel.notes.filter((n) => !n.self && !n.heard && n.status === 'done')
+  const [replay, setReplay] = useState(null)
 
   useEffect(() => {
     const el = list.current
@@ -385,7 +387,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
     }
   }, [channel.notes])
 
-  return html`<div class="channel">
+  return html`<div class=${'channel' + (replay ? ' replaying' : '')}>
     <header class="bar glass">
       <div class="drag bar-drag" />
       <div class="bar-title">
@@ -396,11 +398,24 @@ function Channel({ channel, mic, openSheet, say, demo }) {
         <div class="faces">
           ${channel.members.slice(0, 4).map((m) => html`<${Avatar} name=${m.name} online=${m.online} src=${m.avatar} short />`)}
         </div>
+        <button
+          class="icon-btn"
+          title="Replay the conversation"
+          disabled=${replay !== null || !channel.notes.some(isDone)}
+          onClick=${() => setReplay({ phase: 'preparing', progress: 0 })}
+        >
+          <${Icon} name="replay" size=${18} />
+        </button>
         <button class="icon-btn" title="Channel info" onClick=${() => openSheet('info')}>
           <${Icon} name="info" size=${18} />
         </button>
       </div>
     </header>
+
+    ${
+      replay &&
+      html`<${ReplayBar} channel=${channel} replay=${replay} setReplay=${setReplay} say=${say} />`
+    }
 
     <div class="timeline" ref=${list}>
       ${
@@ -427,6 +442,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
                         note=${n}
                         avatar=${channel.members.find((m) => m.id === n.from)?.avatar}
                         playing=${current && current.id === n.id ? current.progress : null}
+                        replaying=${replay && replay.current === n.id}
                         onPlay=${() =>
                           current && current.id === n.id
                             ? stopPlayback()
@@ -441,6 +457,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
     ${
       unheard.length > 1 &&
       !current &&
+      !replay &&
       html`<button class="catch-up glass" onClick=${() => enqueue(channel.id, unheard)}>
         <${Icon} name="play" size=${12} /> Play ${unheard.length} missed
       </button>`
@@ -468,15 +485,98 @@ function groupByDay(notes) {
   return [...groups]
 }
 
-function Note({ note, playing, onPlay, avatar }) {
+// Finished notes: the backend marks them ended, the mock marks them done
+const isDone = (n) => n.ended || n.status === 'done'
+
+// The whole channel as one track: built, then played, then savable as a file
+function ReplayBar({ channel, replay, setReplay, say }) {
+  const handle = useRef(null)
+  const track = useRef(null)
+
+  useEffect(() => {
+    let cancelled = false
+    stopPlayback()
+    const notes = channel.notes.filter(isDone)
+    const load = backend.loadAudio ? (note) => backend.loadAudio(channel.id, note) : null
+    buildTrack(notes, load, (progress) => !cancelled && setReplay({ phase: 'preparing', progress }))
+      .then((built) => {
+        if (cancelled) return
+        track.current = built
+        if (built.skipped) say(`${built.skipped} notes couldn't be decoded and were skipped`)
+        handle.current = playTrack(built, (progress, mark, t) => {
+          // A last frame can land after Close; it must not reopen the bar
+          if (cancelled) return
+          setReplay({ phase: 'playing', progress, current: mark?.id, name: mark?.name, t })
+        })
+        handle.current.done.then(() => {
+          if (!cancelled) setReplay((r) => r && { ...r, phase: 'done', progress: 1, current: null })
+        })
+      })
+      .catch(() => {
+        say("Couldn't build the replay")
+        setReplay(null)
+      })
+    return () => {
+      cancelled = true
+      if (handle.current) handle.current.stop()
+    }
+  }, [])
+
+  function save() {
+    const url = URL.createObjectURL(toWav(track.current.buffer))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${channel.name} ${new Date().toISOString().slice(0, 10)}.wav`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  }
+
+  const total = track.current ? track.current.buffer.duration : 0
+  return html`<div class="replay glass">
+    <div class="replay-text">
+      ${
+        replay.phase === 'preparing'
+          ? html`<span class="spinner" /> Stitching ${channel.notes.filter((n) => n.ended).length}
+              notes`
+          : replay.phase === 'done'
+            ? html`Replayed ${track.current.marks.length} notes · ${clock(total)}`
+            : html`<strong>${replay.name}</strong>
+                <span class="mono">${clock(replay.t || 0)} / ${clock(total)}</span>`
+      }
+    </div>
+    <div class="replay-track"><span style=${`transform: scaleX(${replay.progress})`} /></div>
+    <div class="replay-actions">
+      <button class="btn small" disabled=${!track.current} onClick=${save}>
+        <${Icon} name="download" /> Save as audio
+      </button>
+      <button class="icon-btn" title="Close" onClick=${() => setReplay(null)}>
+        <${Icon} name="x" />
+      </button>
+    </div>
+  </div>`
+}
+
+function Note({ note, playing, onPlay, avatar, replaying }) {
+  const el = useRef(null)
+  // Follow the replay down the conversation
+  useEffect(() => {
+    if (replaying && el.current) el.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [replaying])
   const isLive = note.status === 'live'
   const progress = playing ?? -1
   const bars = isLive && note.waveform ? padBars(note.waveform) : levels(note)
-  return html`<div class=${'note' + (note.self ? ' mine' : '')}>
+  return html`<div ref=${el} class=${'note' + (note.self ? ' mine' : '')}>
     ${!note.self && html`<${Avatar} name=${note.name} src=${avatar} />`}
     <div class="note-body">
       ${!note.self && html`<span class="note-name">${note.name}</span>`}
-      <div class=${'bubble' + (isLive ? ' live' : '') + (note.heard || isLive ? '' : ' unheard')}>
+      <div
+        class=${
+          'bubble' +
+          (isLive ? ' live' : '') +
+          (note.heard || isLive ? '' : ' unheard') +
+          (replaying ? ' replaying' : '')
+        }
+      >
         <button
           class="play"
           disabled=${isLive}
@@ -1063,8 +1163,9 @@ window.__captures = [
       `;setTimeout(()=>{(${setInput})('.sheet input','not-a-real-invite');setTimeout(()=>document.querySelector('.sheet form').requestSubmit(),50)},600)`,
     1800
   ],
-  ['14-sheet-info', s('channel-live') + ';' + click('.bar .icon-btn'), 900],
+  ['14-sheet-info', s('channel-live') + ';' + click('[title="Channel info"]'), 900],
   ['15-sheet-settings', s('channel-live') + ';' + click('.profile'), 900],
+  ['15b-replay', s('channel-live') + ';' + click('[title="Replay the conversation"]', 400), 3000],
   ['16-update-ready', s('update-ready'), 600],
   ['17-crashed', s('crashed'), 600]
 ]

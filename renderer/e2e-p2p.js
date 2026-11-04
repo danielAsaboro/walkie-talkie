@@ -191,6 +191,11 @@ const chidi = [
       const note = $$('.note:not(.mine)').find((n) => n.innerText.includes('Ada'))
       note.querySelector('.play').click()
       await until(() => note.querySelector('.wave .played[d^="M"]'), 'playback progress', 20000)
+      // The whole conversation as one track, decoded from real AAC
+      await click('[title="Replay the conversation"]')
+      await until(() => $('.replay .mono'), 'replay playing', 30000)
+      if (text().includes("couldn't be decoded")) throw new Error('A note failed to decode')
+      if (text().includes("Couldn't build")) throw new Error('Replay failed')
       return { publish: { chidiDone: true } }
     }
   ]

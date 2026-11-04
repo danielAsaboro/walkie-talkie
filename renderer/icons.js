@@ -54,6 +54,12 @@ const paths = {
   restart: html`<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path
       d="M3 3v5h5"
     />`,
+  replay: html`<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path
+      d="M3 3v5h5"
+    /><path d="m10 9 5 3-5 3z" />`,
+  download: html`<path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path
+      d="m7 10 5 5 5-5"
+    />`,
   arrow: html`<path d="M5 12h14" /><path d="m12 5 7 7-7 7" />`,
   relay: html`<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" /><path
       d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"
