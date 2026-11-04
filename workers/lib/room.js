@@ -17,7 +17,10 @@ const SEARCH_WINDOW = 10000
 //   - their own voice log, a Hypercore only they can append to
 //   - a full copy of every other member's voice log, so they can pass it on
 //     to members who were offline when it was recorded (store-and-forward)
-//   - a local Hyperbee index of notes, members and read positions
+//   - a local Hyperbee index, split with sub() into notes, members (with the
+//     DHT key of their device), read cursors and meta
+// Members it has met are dialled directly over HyperDHT with joinPeer, so the
+// crew reconnects without waiting for a topic lookup.
 class Room extends ReadyResource {
   static create() {
     return id.encode(crypto.randomBytes(32))
@@ -48,9 +51,16 @@ class Room extends ReadyResource {
     this.swarm = swarm
     this.name = opts.name || 'Anonymous'
     this.title = opts.title || null
+    // { drive, driveKey } of this device's profile Hyperdrive (see backend.js)
+    this.profile = opts.profile || null
 
     this.local = null
     this.index = null
+    this.notesDb = null
+    this.membersDb = null
+    this.cursors = null
+    this.meta = null
+    this.dialled = new Set()
     this.discovery = null
     this.openedAt = Date.now()
 
@@ -95,19 +105,23 @@ class Room extends ReadyResource {
     })
     await this.local.ready()
     await this.index.ready()
+    this.notesDb = this.index.sub('notes')
+    this.membersDb = this.index.sub('members')
+    this.cursors = this.index.sub('cursors')
+    this.meta = this.index.sub('meta')
 
-    const title = await this.index.get('title')
+    const title = await this.meta.get('title')
     if (title) this.title = title.value
     else if (this.title) {
       // The creator names the channel in its own log, so joiners learn it
       await this._append({ type: messages.CHANNEL, name: this.title })
-      await this.index.put('title', this.title)
+      await this.meta.put('title', this.title)
     }
 
-    const self = await this.index.get('self')
-    if (!self || self.value.name !== this.name) {
-      await this._append({ type: messages.PROFILE, name: this.name })
-      await this.index.put('self', { name: this.name })
+    const self = await this.meta.get('self')
+    const drive = this.profile ? b4a.toString(this.profile.drive, 'hex') : null
+    if (!self || self.value.name !== this.name || self.value.drive !== drive) {
+      await this._appendProfile()
     }
 
     // Delivery counts change as connected peers download our blocks
@@ -116,8 +130,9 @@ class Room extends ReadyResource {
     this.local.on('peer-remove', () => this._scheduleDelivery())
 
     this._follow(this.local)
-    for await (const { value } of this.index.createReadStream({ gt: 'members/', lt: 'members0' })) {
-      this._follow(this._voiceLog({ key: id.decode(value.key) }))
+    for await (const { value } of this.membersDb.createReadStream()) {
+      const member = this._follow(this._voiceLog({ key: id.decode(value.key) }))
+      if (value.peer) this._dial(member, value.peer)
     }
 
     this.swarm.on('connection', this._onconnection)
@@ -145,6 +160,7 @@ class Room extends ReadyResource {
     clearTimeout(this._delivery)
     this.swarm.removeListener('connection', this._onconnection)
     if (this.discovery) await this.swarm.leave(this.topic)
+    for (const peer of this.dialled) this.swarm.leavePeer(b4a.from(peer, 'hex'))
     for (const channel of this.channels) channel.close()
     for (const member of this.members.values()) if (member.stream) member.stream.destroy()
     await this._appending
@@ -155,8 +171,21 @@ class Room extends ReadyResource {
   async rename(name) {
     if (name === this.name) return
     this.name = name
-    await this._append({ type: messages.PROFILE, name })
-    await this.index.put('self', { name })
+    await this._appendProfile()
+  }
+
+  async _appendProfile() {
+    const profile = this.profile || {}
+    await this._append({
+      type: messages.PROFILE,
+      name: this.name,
+      drive: profile.drive || null,
+      driveKey: profile.driveKey || null
+    })
+    await this.meta.put('self', {
+      name: this.name,
+      drive: profile.drive ? b4a.toString(profile.drive, 'hex') : null
+    })
   }
 
   // Talking
@@ -202,7 +231,7 @@ class Room extends ReadyResource {
 
   async notes() {
     const notes = []
-    for await (const { value } of this.index.createReadStream({ gt: 'notes/', lt: 'notes0' })) {
+    for await (const { value } of this.notesDb.createReadStream()) {
       notes.push(this._decorate(value))
     }
     return notes.sort((a, b) => a.time - b.time)
@@ -213,7 +242,12 @@ class Room extends ReadyResource {
     const list = []
     for (const member of this.members.values()) {
       if (member.core === this.local) continue
-      list.push({ id: member.key, name: member.name || 'Joining', online: online.has(member.key) })
+      list.push({
+        id: member.key,
+        name: member.name || 'Joining',
+        online: online.has(member.key),
+        drive: member.drive
+      })
     }
     return list
   }
@@ -234,7 +268,7 @@ class Room extends ReadyResource {
     const note = await this._note(noteId)
     if (note === null || note.heard) return
     note.heard = true
-    await this.index.put(noteKey(note.from, note.start), note)
+    await this.notesDb.put(noteKey(note.from, note.start), note)
     this.emit('note', this._decorate(note))
   }
 
@@ -264,7 +298,7 @@ class Room extends ReadyResource {
         if (!note.self || !note.ended) continue
         const stored = await this._note(note.id)
         if (note.deliveredTo > (stored.deliveredTo || 0)) {
-          await this.index.put(noteKey(note.from, note.start), {
+          await this.notesDb.put(noteKey(note.from, note.start), {
             ...stored,
             deliveredTo: note.deliveredTo
           })
@@ -294,14 +328,14 @@ class Room extends ReadyResource {
 
   async _note(noteId) {
     const [from, start] = noteId.split(':')
-    const node = await this.index.get(noteKey(from, Number(start)))
+    const node = await this.notesDb.get(noteKey(from, Number(start)))
     return node === null ? null : node.value
   }
 
   // Each connection gets a small Protomux channel next to Hypercore's own.
   // Corestore never tells peers which cores exist, so this is how members
   // learn each other's voice log keys, including members they never met.
-  // The first key a peer sends is its own, which is how we know who is online.
+  // Each message names the sender's own log, which is how we know who is online.
   _attach(conn) {
     const mux = Protomux.from(conn)
     const channel = mux.createChannel({
@@ -309,7 +343,7 @@ class Room extends ReadyResource {
       id: this.topic,
       onopen: () => {
         channel.paired = true
-        channel.keys.send(this._knownKeys())
+        channel.keys.send({ self: this.local.key, keys: this._knownKeys() })
         this.emit('peers', this.peers)
       },
       onclose: () => {
@@ -323,12 +357,16 @@ class Room extends ReadyResource {
     channel.remote = null
     channel.keys = channel.addMessage({
       encoding: messages.keys,
-      onmessage: (keys) => {
-        if (channel.remote === null && keys.length > 0) {
-          channel.remote = b4a.toString(keys[0], 'hex')
+      onmessage: ({ self, keys }) => {
+        const first = channel.remote === null
+        if (first) {
+          channel.remote = b4a.toString(self, 'hex')
           this.emit('peers', this.peers)
         }
+        // Follow any new logs first, so the sender is a known member by then
         this._onkeys(keys)
+          .then(() => first && this._remember(channel.remote, conn.remotePublicKey))
+          .catch(() => {})
       }
     })
     this.channels.add(channel)
@@ -347,21 +385,43 @@ class Room extends ReadyResource {
       const hex = b4a.toString(key, 'hex')
       if (this.members.has(hex)) continue
       this._follow(this._voiceLog({ key }))
-      await this.index.put('members/' + hex, { key: hex })
+      await this.membersDb.put(hex, { key: hex, peer: null })
       learned = true
     }
     if (!learned) return
     const all = this._knownKeys()
-    for (const channel of this.channels) if (channel.paired) channel.keys.send(all)
+    for (const channel of this.channels) {
+      if (channel.paired) channel.keys.send({ self: this.local.key, keys: all })
+    }
   }
 
   _follow(core) {
     const hex = b4a.toString(core.key, 'hex')
-    const member = { key: hex, core, name: null, live: -1, stream: null }
+    const member = { key: hex, core, name: null, live: -1, stream: null, drive: null, peer: null }
     this.members.set(hex, member)
     this._read(member).catch((err) => {
       if (!this.closing) this.emit('error', err)
     })
+    return member
+  }
+
+  // Remember the device key (HyperDHT noise key) behind a member's voice log,
+  // and from then on dial that device directly whenever it is reachable
+  async _remember(memberKey, peerKey) {
+    const member = this.members.get(memberKey)
+    if (!member || member.core === this.local || !peerKey) return
+    const peer = b4a.toString(peerKey, 'hex')
+    if (member.peer === peer) return
+    await this.membersDb.put(memberKey, { key: memberKey, peer })
+    this._dial(member, peer)
+  }
+
+  _dial(member, peer) {
+    member.peer = peer
+    if (this.dialled.has(peer)) return
+    if (this.swarm.keyPair && b4a.toString(this.swarm.keyPair.publicKey, 'hex') === peer) return
+    this.dialled.add(peer)
+    this.swarm.joinPeer(b4a.from(peer, 'hex'))
   }
 
   async _read(member) {
@@ -372,7 +432,7 @@ class Room extends ReadyResource {
     // hand to members who were offline when the note was recorded.
     if (core !== this.local) core.download({ start: 0, end: -1 })
 
-    const cursor = await this.index.get('cursor/' + member.key)
+    const cursor = await this.cursors.get(member.key)
     let seq = cursor === null ? 0 : cursor.value
     member.stream = core.createReadStream({ start: seq, live: true })
 
@@ -380,7 +440,7 @@ class Room extends ReadyResource {
       await this._apply(member, seq, block)
       seq++
       if (block.type !== messages.CHUNK || block.part === 0) {
-        await this.index.put('cursor/' + member.key, seq)
+        await this.cursors.put(member.key, seq)
       }
     }
   }
@@ -390,15 +450,15 @@ class Room extends ReadyResource {
 
     if (block.type === messages.PROFILE) {
       member.name = block.name
-      // Notes are stored with the name at the time; keep them current
-      this.emit('member', { id: member.key, name: member.name, self })
+      if (block.drive) member.drive = { key: block.drive, driveKey: block.driveKey }
+      this.emit('member', { id: member.key, name: member.name, self, drive: member.drive })
       return
     }
 
     if (block.type === messages.CHANNEL) {
       if (this.title === null) {
         this.title = block.name
-        await this.index.put('title', block.name)
+        await this.meta.put('title', block.name)
         this.emit('title', block.name)
       }
       return
@@ -431,7 +491,7 @@ class Room extends ReadyResource {
           relayed: !self && !this.online.has(from),
           deliveredTo: 0
         }
-        await this.index.put(noteKey(from, block.note), note)
+        await this.notesDb.put(noteKey(from, block.note), note)
         if (!self && fresh) {
           member.live = block.note
           this.emit('live-start', note)
@@ -450,7 +510,7 @@ class Room extends ReadyResource {
       block.waveform && block.waveform.byteLength ? [...block.waveform].map((v) => v / 255) : []
     note.ended = true
     note.name = member.name
-    await this.index.put(noteKey(from, block.note), note)
+    await this.notesDb.put(noteKey(from, block.note), note)
     if (member.live === block.note) {
       member.live = -1
       this.emit('live-end', noteId)
@@ -464,7 +524,7 @@ class Room extends ReadyResource {
 }
 
 function noteKey(from, start) {
-  return 'notes/' + from + '/' + String(start).padStart(12, '0')
+  return from + '/' + String(start).padStart(12, '0')
 }
 
 module.exports = Room

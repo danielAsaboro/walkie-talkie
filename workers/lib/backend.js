@@ -2,12 +2,18 @@
 // iPad worklet (mobile/worklet/main.js). It runs every channel the user has
 // joined at once and speaks JSON over a FramedStream `pipe`:
 //
-//   in   hello, set-profile, create, join, leave, talk-start, talk-chunk,
-//        talk-end, play, heard
+//   in   hello, set-profile, set-avatar, create, join, leave, talk-start,
+//        talk-chunk, talk-end, play, heard
+//
+// Each device also owns a profile Hyperdrive holding its photo. Its key and
+// encryption key travel in the member's PROFILE block, so only channel members
+// can read it, and they download just /avatar.jpg from it (sparse).
 //   out  state (a full snapshot, debounced), audio, live-start, live-chunk,
 //        live-end, arrived, created, joined, failed, error
 
 const Hyperbee = require('hyperbee')
+const Hyperdrive = require('hyperdrive')
+const crypto = require('hypercore-crypto')
 const b4a = require('b4a')
 const Room = require('./room')
 
@@ -18,7 +24,9 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
   })
 
   const rooms = new Map()
+  const drives = new Map() // profile drive key (hex) -> { drive, avatar }
   let profile = null
+  let own = null // this device's profile drive
   let ready = null
   let snapshot = null
 
@@ -49,6 +57,14 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     await settings.ready()
     const node = await settings.get('profile')
     profile = node && node.value
+
+    let secret = await settings.get('drive-key')
+    if (secret === null) {
+      await settings.put('drive-key', b4a.toString(crypto.randomBytes(32), 'hex'))
+      secret = await settings.get('drive-key')
+    }
+    const encryptionKey = b4a.from(secret.value, 'hex')
+    own = await openDrive(null, encryptionKey)
     for await (const { value } of settings.createReadStream({ gt: 'channels/', lt: 'channels0' })) {
       await openRoom(value.invite, value.title)
     }
@@ -60,6 +76,10 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
 
     switch (message.type) {
       case 'hello':
+        return sendState()
+      case 'set-avatar':
+        await own.drive.put('/avatar.jpg', b4a.from(message.data, 'base64'))
+        own.avatar = 'data:image/jpeg;base64,' + message.data
         return sendState()
       case 'set-profile':
         profile = { name: message.name }
@@ -112,13 +132,23 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     const normal = Room.normalize(invite)
     const existing = [...rooms.values()].find((r) => r.invite === normal)
     if (existing) return existing
-    const room = new Room(store, swarm, { invite, name: profile ? profile.name : null, title })
+    const room = new Room(store, swarm, {
+      invite,
+      name: profile ? profile.name : null,
+      title,
+      profile: { drive: own.drive.key, driveKey: own.drive.encryptionKey }
+    })
     rooms.set(room.id, room)
 
     const changed = () => scheduleState()
     room.on('error', (err) => send({ type: 'error', message: err.message }))
     room.on('peers', changed)
-    room.on('member', changed)
+    room.on('member', (member) => {
+      if (member.drive && !member.self) {
+        openDrive(member.drive.key, member.drive.driveKey).catch(() => {})
+      }
+      changed()
+    })
     room.on('note', changed)
     room.on('title', async (name) => {
       await settings.put('channels/' + room.id, { invite: room.invite, title: name })
@@ -134,6 +164,36 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     await room.ready()
     await settings.put('channels/' + room.id, { invite: room.invite, title: room.title })
     return room
+  }
+
+  // Profile drives, ours (key null, so it is writable) and every member's.
+  // Ours lives in its own Corestore namespace; members' are read-only and
+  // sparse: only the avatar's blocks are ever requested.
+  async function openDrive(key, encryptionKey) {
+    const hex = key && b4a.toString(key, 'hex')
+    if (hex && drives.has(hex)) return drives.get(hex)
+
+    const drive = new Hyperdrive(key ? store : store.namespace('profile'), key, { encryptionKey })
+    const entry = { drive, avatar: null }
+    await drive.ready()
+    drives.set(b4a.toString(drive.key, 'hex'), entry)
+
+    const load = async () => {
+      const bytes = await drive.get('/avatar.jpg', { wait: true, timeout: 15000 }).catch(() => null)
+      if (bytes) {
+        entry.avatar = 'data:image/jpeg;base64,' + b4a.toString(bytes, 'base64')
+        scheduleState()
+      }
+    }
+    if (key) drive.core.on('append', load) // they changed their photo
+    load()
+    return entry
+  }
+
+  function avatarOf(member) {
+    if (!member.drive) return null
+    const entry = drives.get(b4a.toString(member.drive.key, 'hex'))
+    return entry ? entry.avatar : null
   }
 
   // Snapshots are cheap to build but chatty while someone talks, so changes
@@ -154,11 +214,31 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
         name: room.title || 'Joining channel',
         invite: room.invite,
         status: room.status,
-        members: room.listMembers(),
+        members: room
+          .listMembers()
+          .map(({ drive, ...m }) => ({ ...m, avatar: avatarOf({ drive }) })),
         notes: await room.notes()
       })
     }
-    send({ type: 'state', state: { profile, channels } })
+    const dht = swarm.dht
+    send({
+      type: 'state',
+      state: {
+        profile: profile && { ...profile, avatar: own ? own.avatar : null },
+        channels,
+        // What HyperDHT knows about our network: whether peers can reach us
+        // directly or every connection needs holepunching
+        network: dht
+          ? {
+              firewalled: dht.firewalled,
+              randomized: !!dht.randomized,
+              host: dht.host || null,
+              port: dht.port || null,
+              connections: swarm.connections.size
+            }
+          : null
+      }
+    })
   }
 
   function send(message) {
@@ -172,6 +252,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
     async close() {
       clearTimeout(snapshot)
       for (const room of rooms.values()) await room.close()
+      for (const { drive } of drives.values()) await drive.close()
       await settings.close()
     }
   }

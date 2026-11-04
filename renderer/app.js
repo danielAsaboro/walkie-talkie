@@ -323,7 +323,7 @@ function Sidebar({ state, openSheet }) {
       </button>
     </div>
     <button class="profile" onClick=${() => openSheet('settings')}>
-      <${Avatar} name=${state.profile.name} />
+      <${Avatar} name=${state.profile.name} src=${state.profile.avatar} />
       <span>${state.profile.name}</span>
       <${Icon} name="settings" />
     </button>
@@ -394,7 +394,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
       </div>
       <div class="bar-end">
         <div class="faces">
-          ${channel.members.slice(0, 4).map((m) => html`<${Avatar} name=${m.name} online=${m.online} short />`)}
+          ${channel.members.slice(0, 4).map((m) => html`<${Avatar} name=${m.name} online=${m.online} src=${m.avatar} short />`)}
         </div>
         <button class="icon-btn" title="Channel info" onClick=${() => openSheet('info')}>
           <${Icon} name="info" size=${18} />
@@ -425,6 +425,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
                       html`<${Note}
                         key=${n.id}
                         note=${n}
+                        avatar=${channel.members.find((m) => m.id === n.from)?.avatar}
                         playing=${current && current.id === n.id ? current.progress : null}
                         onPlay=${() =>
                           current && current.id === n.id
@@ -467,12 +468,12 @@ function groupByDay(notes) {
   return [...groups]
 }
 
-function Note({ note, playing, onPlay }) {
+function Note({ note, playing, onPlay, avatar }) {
   const isLive = note.status === 'live'
   const progress = playing ?? -1
   const bars = isLive ? padBars(note.waveform) : note.waveform
   return html`<div class=${'note' + (note.self ? ' mine' : '')}>
-    ${!note.self && html`<${Avatar} name=${note.name} />`}
+    ${!note.self && html`<${Avatar} name=${note.name} src=${avatar} />`}
     <div class="note-body">
       ${!note.self && html`<span class="note-name">${note.name}</span>`}
       <div class=${'bubble' + (isLive ? ' live' : '') + (note.heard || isLive ? '' : ' unheard')}>
@@ -708,7 +709,15 @@ function Led({ status }) {
   return html`<span class=${'led ' + status} aria-hidden="true" />`
 }
 
-function Avatar({ name, online, short }) {
+function Avatar({ name, online, short, src }) {
+  if (src) {
+    return html`<img
+      class=${'avatar photo' + (online === false ? ' away' : '')}
+      src=${src}
+      alt=""
+      title=${name}
+    />`
+  }
   const initials = (short ? name.slice(0, 1) : name)
     .split(' ')
     .map((p) => p[0])
@@ -731,7 +740,7 @@ function Sheet({ kind, state, close, say }) {
       </button>
       ${kind === 'create' && html`<${CreateSheet} close=${close} say=${say} />`}
       ${kind === 'join' && html`<${JoinSheet} close=${close} />`}
-      ${kind === 'info' && active && html`<${InfoSheet} channel=${active} close=${close} say=${say} />`}
+      ${kind === 'info' && active && html`<${InfoSheet} channel=${active} close=${close} say=${say} state=${state} />`}
       ${kind === 'settings' && html`<${SettingsSheet} state=${state} close=${close} />`}
     </div>
   </div>`
@@ -845,7 +854,7 @@ function InviteCode({ code, say }) {
   </div>`
 }
 
-function InfoSheet({ channel, close, say }) {
+function InfoSheet({ channel, close, say, state }) {
   const [leaving, setLeaving] = useState(false)
   return html`<div class="sheet-body">
     <h2>${channel.name}</h2>
@@ -857,11 +866,14 @@ function InfoSheet({ channel, close, say }) {
     <div class="group">
       <div class="group-label">Members</div>
       <ul class="members">
-        <li><${Avatar} name="You" /><span>You</span><span class="muted">This Mac</span></li>
+        <li>
+          <${Avatar} name="You" src=${state.profile && state.profile.avatar} /><span>You</span
+          ><span class="muted">This Mac</span>
+        </li>
         ${channel.members.map(
           (m) =>
             html`<li>
-              <${Avatar} name=${m.name} online=${m.online} />
+              <${Avatar} name=${m.name} online=${m.online} src=${m.avatar} />
               <span>${m.name}</span>
               <span class="muted"
                 ><${Led} status=${m.online ? 'live' : 'offline'} />
@@ -902,6 +914,13 @@ function SettingsSheet({ state, close }) {
     onSubmit=${(e) => (e.preventDefault(), backend.rename(name.trim()), close())}
   >
     <h2>Settings</h2>
+    <div class="photo-row">
+      <${Avatar} name=${state.profile.name} src=${state.profile.avatar} />
+      <label class="btn small">
+        ${state.profile.avatar ? 'Change photo' : 'Add photo'}
+        <input type="file" accept="image/*" hidden onChange=${pickPhoto} />
+      </label>
+    </div>
     <label class="field">
       <span>Your name</span>
       <input value=${name} onInput=${(e) => setName(e.target.value)} maxlength="40" />
@@ -911,6 +930,21 @@ function SettingsSheet({ state, close }) {
       <dd>${state.mic === 'denied' ? 'Off in System Settings' : 'On while you hold the key'}</dd>
       <dt>Notes kept for relaying</dt>
       <dd class="mono">${notes} across ${state.channels.length} channels</dd>
+      ${
+        state.network &&
+        html`<dt>Network</dt>
+          <dd>
+            ${
+              state.network.firewalled
+                ? state.network.randomized
+                  ? 'Behind a strict NAT, holepunching may fail'
+                  : 'Behind a firewall, reached by holepunching'
+                : 'Reachable directly'
+            }
+          </dd>
+          <dt>Connections</dt>
+          <dd class="mono">${state.network.connections}</dd>`
+      }
       <dt>Version</dt>
       <dd class="mono">${window.bridge?.pkg?.().version || '0.1.0'}</dd>
     </dl>
@@ -919,6 +953,22 @@ function SettingsSheet({ state, close }) {
       <button class="btn primary" disabled=${!name.trim()}>Save</button>
     </div>
   </form>`
+}
+
+// The photo is shrunk to 128px before it goes into the profile Hyperdrive
+async function pickPhoto(e) {
+  const file = e.target.files && e.target.files[0]
+  if (!file || !backend.setAvatar) return
+  const bitmap = await window.createImageBitmap(file)
+  const size = 128
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const scale = Math.max(size / bitmap.width, size / bitmap.height)
+  const w = bitmap.width * scale
+  const h = bitmap.height * scale
+  canvas.getContext('2d').drawImage(bitmap, (size - w) / 2, (size - h) / 2, w, h)
+  const url = canvas.toDataURL('image/jpeg', 0.8)
+  backend.setAvatar(url.slice(url.indexOf(',') + 1))
 }
 
 function DevPanel({ close }) {

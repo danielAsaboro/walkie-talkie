@@ -100,6 +100,21 @@ test('a joiner learns the channel name, who is in reach, and delivery', async (t
   t.is(delivered.status, 'done')
 })
 
+test('members remember each other and dial directly over HyperDHT', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const invite = Room.create()
+
+  const a = await peer(t, testnet, invite, 'Ada')
+  const b = await peer(t, testnet, invite, 'Bayo')
+  await connected(a.room, b.room)
+  while (![...a.room.members.values()].some((m) => m.peer)) await new Promise((r) => setTimeout(r, 50))
+
+  const bayoDevice = b4a.toString(b.room.swarm.keyPair.publicKey, 'hex')
+  t.ok(a.room.dialled.has(bayoDevice), "Ada dials Bayo's device key with joinPeer")
+  const stored = await a.room.membersDb.get(b4a.toString(b.room.key, 'hex'))
+  t.is(stored.value.peer, bayoDevice, 'and keeps it in the members sub-index')
+})
+
 test('outsiders cannot read the voice log', async (t) => {
   const testnet = await createTestnet(3, t.teardown)
   const invite = Room.create()

@@ -196,9 +196,10 @@ export const steps = [
         6000
       )
       if (text().includes('Microphone off')) throw new Error('Microphone is off for this app')
-      await sleep(1200)
+      // Hold well past the shortest note: opening the mic can take a while
+      await sleep(2000)
       press(keyEl, 'pointerup')
-      await until(() => $$('.note.mine').length > before, 'own note in the timeline', 4000)
+      await until(() => $$('.note.mine').length > before, 'own note in the timeline', 10000)
       await see('Delivered to', 3000)
     }
   ],
@@ -225,7 +226,7 @@ export const steps = [
     async () => {
       await click('.profile')
       await see('Settings')
-      await type('.sheet input', 'Daniel A')
+      await type('.sheet .field input', 'Daniel A')
       await click('.sheet .btn.primary', 'Save')
       await until(() => byText('.profile', 'Daniel A'), 'new name in the sidebar')
     }

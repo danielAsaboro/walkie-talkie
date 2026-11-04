@@ -41,7 +41,7 @@ function state() {
   const activeId = channels.some((c) => c.id === local.activeId)
     ? local.activeId
     : channels[0]?.id || null
-  return { ...local, profile: remote.profile, channels, activeId }
+  return { ...local, profile: remote.profile, network: remote.network || null, channels, activeId }
 }
 
 function emit() {
@@ -127,6 +127,10 @@ export const backend = {
 
   rename(name) {
     send({ type: 'set-profile', name })
+  },
+
+  setAvatar(data) {
+    send({ type: 'set-avatar', data })
   },
 
   open(id) {
