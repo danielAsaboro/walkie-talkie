@@ -1,2 +1,2 @@
-{"notes":500,"ingestMs":370,"snapshotMs":2.89,"snapshotBytes":449286,"markHeardMs":0.02,"heapMB":30.4}
-{"notes":2000,"ingestMs":1318,"snapshotMs":13.24,"snapshotBytes":1799286,"markHeardMs":0.025,"heapMB":109.9}
+{"notes":500,"ingestMs":5172,"snapshotMs":30.25,"snapshotBytes":449286,"markHeardMs":0.212,"heapMB":38.3}
+{"notes":2000,"ingestMs":10742,"snapshotMs":73.94,"snapshotBytes":1799286,"markHeardMs":0.148,"heapMB":118.5}

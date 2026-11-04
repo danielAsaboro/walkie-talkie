@@ -16,7 +16,7 @@ export type Note = {
   mime: string
   parts: number
   duration: number
-  waveform: number[]
+  wave: string // 48 bars, one byte each, hex
   ended: boolean
   heard: boolean
   relayed: boolean
@@ -48,7 +48,15 @@ let reqs = 0
 pipe.on('data', (data: Uint8Array) => {
   const message = JSON.parse(b4a.toString(data))
   if (message.type === 'state') {
-    state = { booting: false, ...message.state }
+    // Channels whose notes didn't change arrive with notes: null
+    const previous = new Map(state.channels.map((c) => [c.id, c.notes]))
+    state = {
+      booting: false,
+      ...message.state,
+      channels: message.state.channels.map((c: any) =>
+        c.notes === null ? { ...c, notes: previous.get(c.id) || [] } : c
+      )
+    }
     for (const fn of listeners) fn(state)
     return
   }

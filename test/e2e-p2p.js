@@ -34,7 +34,12 @@ function instance(role) {
         }
       }
     })
-    child.on('exit', (code) => resolve(code))
+    child.on('exit', (code) => {
+      // Tell the others once a process has really gone, not just said goodbye
+      const now = JSON.parse(fs.readFileSync(shared, 'utf-8'))
+      fs.writeFileSync(shared, JSON.stringify({ ...now, [role + 'Exited']: true }))
+      resolve(code)
+    })
   })
 }
 

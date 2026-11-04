@@ -8,7 +8,8 @@
 // Each device also owns a profile Hyperdrive holding its photo. Its key and
 // encryption key travel in the member's PROFILE block, so only channel members
 // can read it, and they download just /avatar.jpg from it (sparse).
-//   out  state (a full snapshot, debounced), audio, live-start, live-chunk,
+//   out  state (a snapshot, debounced; a channel's `notes` is null when they
+//        are unchanged since the last one), audio, live-start, live-chunk,
 //        live-end, arrived, created, joined, failed, error
 
 const Hyperbee = require('hyperbee')
@@ -29,6 +30,9 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
   let own = null // this device's profile drive
   let ready = null
   let snapshot = null
+  // The note list version last sent for each room. A snapshot carries a
+  // room's notes only when they changed, `notes: null` otherwise.
+  const sentVersions = new Map()
 
   pipe.on('data', (data) => {
     const raw = b4a.toString(data)
@@ -76,6 +80,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
 
     switch (message.type) {
       case 'hello':
+        sentVersions.clear() // a fresh window needs every note once
         return sendState()
       case 'set-avatar':
         await own.drive.put('/avatar.jpg', b4a.from(message.data, 'base64'))
@@ -217,8 +222,9 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
         members: room
           .listMembers()
           .map(({ drive, ...m }) => ({ ...m, avatar: avatarOf({ drive }) })),
-        notes: await room.notes()
+        notes: sentVersions.get(room.id) === room.version ? null : room.notes()
       })
+      sentVersions.set(room.id, room.version)
     }
     const dht = swarm.dht
     send({

@@ -2,3 +2,4 @@ out/
 node_modules/
 todo
 test/e2e/
+bench/baseline/

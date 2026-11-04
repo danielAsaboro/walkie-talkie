@@ -511,7 +511,9 @@ function NoteRow({
 }) {
   const t = useTheme()
   const isLive = note.status === 'live'
-  const bars = note.waveform && note.waveform.length ? note.waveform : Array(32).fill(0.15)
+  // 48 bars as hex bytes, read without building an intermediate list
+  const bars = new Float32Array(48)
+  for (let i = 0; i < 48 && note.wave; i++) bars[i] = parseInt(note.wave.substr(i * 2, 2), 16) / 255
   const meta = [formatTime(note.time)]
   if (note.relayed) meta.push('relayed')
   if (note.self) {
@@ -549,7 +551,7 @@ function NoteRow({
           />
         </View>
         <View style={styles.wave}>
-          {bars.map((v, i) => (
+          {Array.from(bars, (v, i) => (
             <View
               key={i}
               style={[

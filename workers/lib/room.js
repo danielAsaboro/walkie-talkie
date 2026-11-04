@@ -5,6 +5,7 @@ const crypto = require('hypercore-crypto')
 const id = require('hypercore-id-encoding')
 const b4a = require('b4a')
 const messages = require('./messages')
+const { Bitset, RowList, NoteTable, WAVE } = require('./table')
 
 const [TOPIC, ENCRYPTION, STORAGE] = crypto.namespace('walkie-talkie', 3)
 
@@ -18,7 +19,9 @@ const SEARCH_WINDOW = 10000
 //   - a full copy of every other member's voice log, so they can pass it on
 //     to members who were offline when it was recorded (store-and-forward)
 //   - a local Hyperbee index, split with sub() into notes, members (with the
-//     DHT key of their device), read cursors and meta
+//     DHT key of their device), read cursors and meta. It is the durable
+//     record; it is read once at open, and from then on notes live in a flat
+//     in-memory table (table.js) that every snapshot reads
 // Members it has met are dialled directly over HyperDHT with joinPeer, so the
 // crew reconnects without waiting for a topic lookup.
 class Room extends ReadyResource {
@@ -64,8 +67,14 @@ class Room extends ReadyResource {
     this.discovery = null
     this.openedAt = Date.now()
 
-    this.members = new Map()
+    // Members are a flat array; a member's index is its id inside the room,
+    // stored in note rows and in the online bitset. The local log is index 0.
+    this.members = []
     this.channels = new Set()
+    this.table = new NoteTable()
+    this.order = new RowList(64) // rows sorted by time, for snapshots
+    this.online = new Bitset(64)
+    this.version = 0 // bumps whenever a snapshot would differ
 
     this._talk = null
     this._appending = Promise.resolve()
@@ -83,13 +92,20 @@ class Room extends ReadyResource {
     return open
   }
 
-  // Members whose own device is connected to us right now
-  get online() {
-    const keys = new Set()
+  // Recomputed when a channel pairs, closes or names its sender; never on read
+  _refreshOnline() {
+    this.online.clear()
     for (const channel of this.channels) {
-      if (channel.paired && channel.remote) keys.add(channel.remote)
+      if (!channel.paired || channel.remote === null) continue
+      const i = this._memberIndex(channel.remote)
+      if (i !== -1) this.online.set(i)
     }
-    return keys
+    this.version++
+  }
+
+  _memberIndex(hex) {
+    for (let i = 0; i < this.members.length; i++) if (this.members[i].key === hex) return i
+    return -1
   }
 
   get status() {
@@ -129,11 +145,15 @@ class Room extends ReadyResource {
     this.local.on('peer-add', () => this._scheduleDelivery())
     this.local.on('peer-remove', () => this._scheduleDelivery())
 
-    this._follow(this.local)
+    this._follow(this.local, false)
+    const known = []
     for await (const { value } of this.membersDb.createReadStream()) {
-      const member = this._follow(this._voiceLog({ key: id.decode(value.key) }))
-      if (value.peer) this._dial(member, value.peer)
+      known.push(this._follow(this._voiceLog({ key: id.decode(value.key) }), false))
+      if (value.peer) this._dial(known[known.length - 1], value.peer)
     }
+    // The one full read of the notes index, before any log is tailed
+    for await (const { value } of this.notesDb.createReadStream()) this._load(value)
+    for (const member of [this.members[0], ...known]) this._tail(member)
 
     this.swarm.on('connection', this._onconnection)
     for (const conn of this.swarm.connections) this._attach(conn)
@@ -162,7 +182,7 @@ class Room extends ReadyResource {
     if (this.discovery) await this.swarm.leave(this.topic)
     for (const peer of this.dialled) this.swarm.leavePeer(b4a.from(peer, 'hex'))
     for (const channel of this.channels) channel.close()
-    for (const member of this.members.values()) if (member.stream) member.stream.destroy()
+    for (const member of this.members) if (member.stream) member.stream.destroy()
     await this._appending
     await this.index.close()
     await this.store.close()
@@ -222,30 +242,31 @@ class Room extends ReadyResource {
         time: Date.now(),
         duration,
         parts: talk.part,
-        waveform: waveform ? b4a.from(waveform.map((v) => Math.round(v * 255))) : null
+        waveform: waveform
+          ? Uint8Array.from(waveform.slice(0, WAVE), (v) => Math.round(v * 255))
+          : null
       })
     )
   }
 
   // Listening
 
-  async notes() {
-    const notes = []
-    for await (const { value } of this.notesDb.createReadStream()) {
-      notes.push(this._decorate(value))
-    }
-    return notes.sort((a, b) => a.time - b.time)
+  // Every note, oldest first, as plain objects for the UI. Reads only the flat
+  // table: no index scan, no per-note lookups.
+  notes() {
+    const out = new Array(this.order.length)
+    for (let i = 0; i < this.order.length; i++) out[i] = this._row(this.order.get(i))
+    return out
   }
 
   listMembers() {
-    const online = this.online
     const list = []
-    for (const member of this.members.values()) {
-      if (member.core === this.local) continue
+    for (let i = 1; i < this.members.length; i++) {
+      const member = this.members[i]
       list.push({
         id: member.key,
         name: member.name || 'Joining',
-        online: online.has(member.key),
+        online: this.online.get(i),
         drive: member.drive
       })
     }
@@ -253,57 +274,158 @@ class Room extends ReadyResource {
   }
 
   async audio(noteId) {
-    const note = await this._note(noteId)
-    if (note === null) throw new Error('No such note: ' + noteId)
-    const member = this.members.get(note.from)
+    const row = this._find(noteId)
+    if (row === -1) throw new Error('No such note: ' + noteId)
+    const t = this.table
+    const member = this.members[t.member[row]]
     const chunks = []
-    for (let seq = note.start; seq < note.start + note.parts; seq++) {
+    for (let seq = t.start[row]; seq < t.start[row] + t.parts[row]; seq++) {
       const block = await member.core.get(seq, { timeout: 10000 })
       chunks.push(block.data)
     }
-    return { note, data: b4a.concat(chunks) }
+    return { note: this._row(row), data: b4a.concat(chunks) }
   }
 
   async markHeard(noteId) {
-    const note = await this._note(noteId)
-    if (note === null || note.heard) return
-    note.heard = true
-    await this.notesDb.put(noteKey(note.from, note.start), note)
-    this.emit('note', this._decorate(note))
+    const row = this._find(noteId)
+    if (row === -1 || this.table.heard.get(row)) return
+    this.table.heard.set(row)
+    this.version++
+    await this._persist(row)
+    this.emit('note', this._row(row))
+  }
+
+  // The note table
+
+  _row(row) {
+    const t = this.table
+    const m = t.member[row]
+    const self = m === 0
+    const ended = t.ended.get(row)
+    const member = this.members[m]
+    return {
+      id: member.key + ':' + t.start[row],
+      from: member.key,
+      name: member.name,
+      self,
+      start: t.start[row],
+      time: t.time[row],
+      mime: t.mimeOf(row),
+      parts: t.parts[row],
+      duration: t.duration[row],
+      wave: b4a.toString(t.waveOf(row), 'hex'),
+      ended,
+      heard: self || t.heard.get(row),
+      relayed: t.relayed.get(row),
+      deliveredTo: t.delivered[row],
+      status: !ended
+        ? self
+          ? 'sending'
+          : 'live'
+        : self && t.delivered[row] === 0
+          ? 'queued'
+          : 'done'
+    }
+  }
+
+  _addRow(m, start, time, mime) {
+    const t = this.table
+    const row = t.add(m, start, time, mime)
+    this.members[m].rows.push(row)
+    // Keep `order` sorted by time; new notes almost always go at the end
+    this.order.push(row)
+    let i = this.order.length - 1
+    const rows = this.order.rows
+    while (i > 0 && t.time[rows[i - 1]] > time) {
+      rows[i] = rows[i - 1]
+      i--
+    }
+    rows[i] = row
+    this.version++
+    return row
+  }
+
+  // A member's rows are in log order, so their starts are sorted: binary search
+  _rowOf(m, start) {
+    const list = this.members[m].rows
+    let lo = 0
+    let hi = list.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      const row = list.get(mid)
+      const s = this.table.start[row]
+      if (s === start) return row
+      if (s < start) lo = mid + 1
+      else hi = mid - 1
+    }
+    return -1
+  }
+
+  _find(noteId) {
+    const [from, start] = noteId.split(':')
+    const m = this._memberIndex(from)
+    return m === -1 ? -1 : this._rowOf(m, Number(start))
+  }
+
+  // Rebuild a row from its durable record (notes sub-index)
+  _load(value) {
+    const m = this._memberIndex(value.from)
+    if (m === -1 || this._rowOf(m, value.start) !== -1) return
+    const t = this.table
+    const row = this._addRow(m, value.start, value.time, value.mime || '')
+    t.parts[row] = value.parts
+    t.duration[row] = value.duration
+    t.delivered[row] = value.deliveredTo || 0
+    if (value.ended) t.ended.set(row)
+    if (value.heard) t.heard.set(row)
+    if (value.relayed) t.relayed.set(row)
+    if (typeof value.wave === 'string') t.setWave(row, b4a.from(value.wave, 'hex'))
+    else if (Array.isArray(value.waveform)) {
+      t.setWave(
+        row,
+        Uint8Array.from(value.waveform, (v) => Math.round(v * 255))
+      )
+    }
+  }
+
+  _persist(row) {
+    const { wave, status, id, name, self, ...record } = this._row(row)
+    void status
+    void id
+    void name
+    void self
+    return this.notesDb.put(noteKey(record.from, record.start), { ...record, wave })
   }
 
   // Internals
 
-  // Fields that depend on who is connected right now, added when read
-  _decorate(note) {
-    if (!note.self) return { ...note, status: note.ended ? 'done' : 'live' }
-    const end = note.start + note.parts + 1
-    let deliveredTo = 0
-    for (const peer of this.local.peers) if (peer.remoteContiguousLength >= end) deliveredTo++
-    const status = !note.ended
-      ? 'sending'
-      : deliveredTo === 0 && note.deliveredTo === 0
-        ? 'queued'
-        : 'done'
-    return { ...note, deliveredTo: Math.max(deliveredTo, note.deliveredTo || 0), status }
-  }
-
+  // A connected peer that holds our log up to `remoteContiguousLength` has
+  // every note that ends before it. Counts only ever go up, so they survive
+  // the peer leaving; only changed rows are written back.
   _scheduleDelivery() {
     if (this._delivery) return
     this._delivery = setTimeout(async () => {
       this._delivery = null
       if (this.closing) return
-      // Remember the best delivery count, so it survives the peer leaving
-      for (const note of await this.notes()) {
-        if (!note.self || !note.ended) continue
-        const stored = await this._note(note.id)
-        if (note.deliveredTo > (stored.deliveredTo || 0)) {
-          await this.notesDb.put(noteKey(note.from, note.start), {
-            ...stored,
-            deliveredTo: note.deliveredTo
-          })
-          this.emit('note', note)
+      const t = this.table
+      const peers = this.local.peers.map((p) => p.remoteContiguousLength)
+      const own = this.members[0].rows
+      const changed = []
+      for (let i = 0; i < own.length; i++) {
+        const row = own.get(i)
+        if (!t.ended.get(row)) continue
+        const end = t.start[row] + t.parts[row] + 1
+        let count = 0
+        for (const length of peers) if (length >= end) count++
+        if (count > t.delivered[row]) {
+          t.delivered[row] = count
+          changed.push(row)
         }
+      }
+      if (changed.length) this.version++
+      for (const row of changed) {
+        await this._persist(row)
+        this.emit('note', this._row(row))
       }
       this.emit('peers', this.peers)
     }, 250)
@@ -326,12 +448,6 @@ class Room extends ReadyResource {
     return this._enqueue(() => this.local.append(block))
   }
 
-  async _note(noteId) {
-    const [from, start] = noteId.split(':')
-    const node = await this.notesDb.get(noteKey(from, Number(start)))
-    return node === null ? null : node.value
-  }
-
   // Each connection gets a small Protomux channel next to Hypercore's own.
   // Corestore never tells peers which cores exist, so this is how members
   // learn each other's voice log keys, including members they never met.
@@ -343,11 +459,13 @@ class Room extends ReadyResource {
       id: this.topic,
       onopen: () => {
         channel.paired = true
+        this._refreshOnline()
         channel.keys.send({ self: this.local.key, keys: this._knownKeys() })
         this.emit('peers', this.peers)
       },
       onclose: () => {
         this.channels.delete(channel)
+        this._refreshOnline()
         this.emit('peers', this.peers)
       }
     })
@@ -359,13 +477,15 @@ class Room extends ReadyResource {
       encoding: messages.keys,
       onmessage: ({ self, keys }) => {
         const first = channel.remote === null
-        if (first) {
-          channel.remote = b4a.toString(self, 'hex')
-          this.emit('peers', this.peers)
-        }
+        if (first) channel.remote = b4a.toString(self, 'hex')
         // Follow any new logs first, so the sender is a known member by then
         this._onkeys(keys)
-          .then(() => first && this._remember(channel.remote, conn.remotePublicKey))
+          .then(() => {
+            if (!first) return
+            this._refreshOnline()
+            this.emit('peers', this.peers)
+            return this._remember(channel.remote, conn.remotePublicKey)
+          })
           .catch(() => {})
       }
     })
@@ -374,16 +494,14 @@ class Room extends ReadyResource {
   }
 
   _knownKeys() {
-    const keys = []
-    for (const member of this.members.values()) keys.push(member.core.key)
-    return keys
+    return this.members.map((member) => member.core.key)
   }
 
   async _onkeys(keys) {
     let learned = false
     for (const key of keys) {
       const hex = b4a.toString(key, 'hex')
-      if (this.members.has(hex)) continue
+      if (this._memberIndex(hex) !== -1) continue
       this._follow(this._voiceLog({ key }))
       await this.membersDb.put(hex, { key: hex, peer: null })
       learned = true
@@ -395,21 +513,36 @@ class Room extends ReadyResource {
     }
   }
 
-  _follow(core) {
+  _follow(core, tail = true) {
     const hex = b4a.toString(core.key, 'hex')
-    const member = { key: hex, core, name: null, live: -1, stream: null, drive: null, peer: null }
-    this.members.set(hex, member)
+    if (this.members.length === 255) throw new Error('A channel holds at most 255 members')
+    const member = {
+      index: this.members.length,
+      key: hex,
+      core,
+      name: null,
+      live: -1, // row of the note streaming live from them, or -1
+      rows: new RowList(),
+      stream: null,
+      drive: null,
+      peer: null
+    }
+    this.members.push(member)
+    if (tail) this._tail(member)
+    return member
+  }
+
+  _tail(member) {
     this._read(member).catch((err) => {
       if (!this.closing) this.emit('error', err)
     })
-    return member
   }
 
   // Remember the device key (HyperDHT noise key) behind a member's voice log,
   // and from then on dial that device directly whenever it is reachable
   async _remember(memberKey, peerKey) {
-    const member = this.members.get(memberKey)
-    if (!member || member.core === this.local || !peerKey) return
+    const member = this.members[this._memberIndex(memberKey)]
+    if (!member || member.index === 0 || !peerKey) return
     const peer = b4a.toString(peerKey, 'hex')
     if (member.peer === peer) return
     await this.membersDb.put(memberKey, { key: memberKey, peer })
@@ -446,11 +579,12 @@ class Room extends ReadyResource {
   }
 
   async _apply(member, seq, block) {
-    const self = member.core === this.local
+    const self = member.index === 0
 
     if (block.type === messages.PROFILE) {
       member.name = block.name
       if (block.drive) member.drive = { key: block.drive, driveKey: block.driveKey }
+      this.version++
       this.emit('member', { id: member.key, name: member.name, self, drive: member.drive })
       return
     }
@@ -464,8 +598,8 @@ class Room extends ReadyResource {
       return
     }
 
-    const from = member.key
-    const noteId = from + ':' + block.note
+    const t = this.table
+    const m = member.index
 
     if (block.type === messages.CHUNK) {
       if (block.part === 0) {
@@ -474,52 +608,43 @@ class Room extends ReadyResource {
         // however recently it was recorded.
         const atTip = seq === member.core.length - 1
         const fresh = atTip && Date.now() - block.time < LIVE_WINDOW
-        const note = {
-          id: noteId,
-          from,
-          name: member.name,
-          self,
-          start: block.note,
-          time: block.time,
-          mime: block.mime,
-          parts: 0,
-          duration: 0,
-          waveform: [],
-          ended: false,
-          heard: self || fresh,
+        let row = this._rowOf(m, block.note)
+        if (row === -1) {
+          row = this._addRow(m, block.note, block.time, block.mime)
+          if (self || fresh) t.heard.set(row)
           // Arrived while its author was not connected to us: someone relayed it
-          relayed: !self && !this.online.has(from),
-          deliveredTo: 0
+          if (!self && !this.online.get(m)) t.relayed.set(row)
+          await this._persist(row)
         }
-        await this.notesDb.put(noteKey(from, block.note), note)
         if (!self && fresh) {
-          member.live = block.note
-          this.emit('live-start', note)
+          member.live = row
+          this.emit('live-start', this._row(row))
         }
-        this.emit('note', this._decorate(note))
+        this.emit('note', this._row(row))
       }
-      if (member.live === block.note) this.emit('live-chunk', noteId, block.data)
+      if (member.live !== -1 && t.start[member.live] === block.note) {
+        this.emit('live-chunk', member.key + ':' + block.note, block.data)
+      }
       return
     }
 
-    const note = await this._note(noteId)
-    if (note === null) return
-    note.parts = block.parts
-    note.duration = block.duration
-    note.waveform =
-      block.waveform && block.waveform.byteLength ? [...block.waveform].map((v) => v / 255) : []
-    note.ended = true
-    note.name = member.name
-    await this.notesDb.put(noteKey(from, block.note), note)
-    if (member.live === block.note) {
+    const row = this._rowOf(m, block.note)
+    if (row === -1) return
+    t.parts[row] = block.parts
+    t.duration[row] = block.duration
+    t.setWave(row, block.waveform)
+    t.ended.set(row)
+    this.version++
+    await this._persist(row)
+    if (member.live === row) {
       member.live = -1
-      this.emit('live-end', noteId)
+      this.emit('live-end', member.key + ':' + block.note)
     } else if (!self && seq === member.core.length - 1 && Date.now() - block.time < LIVE_WINDOW) {
       // Recorded in one go (the iPad records a whole note, then appends it),
       // so it could not stream. It just landed, though: play it now.
-      this.emit('arrived', note)
+      this.emit('arrived', this._row(row))
     }
-    this.emit('note', this._decorate(note))
+    this.emit('note', this._row(row))
   }
 }
 

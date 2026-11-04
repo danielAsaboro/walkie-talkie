@@ -91,7 +91,7 @@ test('a joiner learns the channel name, who is in reach, and delivery', async (t
 
   const heard = await waitForNote(b.room, (n) => n.ended && !n.self)
   t.alike(
-    heard.waveform.map((v) => Math.round(v * 10) / 10),
+    [...b4a.from(heard.wave, 'hex').subarray(0, 3)].map((v) => Math.round((v / 255) * 10) / 10),
     [0.1, 0.5, 1]
   )
   t.absent(heard.relayed, 'came straight from its author')
@@ -107,12 +107,46 @@ test('members remember each other and dial directly over HyperDHT', async (t) =>
   const a = await peer(t, testnet, invite, 'Ada')
   const b = await peer(t, testnet, invite, 'Bayo')
   await connected(a.room, b.room)
-  while (![...a.room.members.values()].some((m) => m.peer)) await new Promise((r) => setTimeout(r, 50))
+  while (!a.room.members.some((m) => m.peer)) {
+    await new Promise((r) => setTimeout(r, 50))
+  }
 
   const bayoDevice = b4a.toString(b.room.swarm.keyPair.publicKey, 'hex')
   t.ok(a.room.dialled.has(bayoDevice), "Ada dials Bayo's device key with joinPeer")
   const stored = await a.room.membersDb.get(b4a.toString(b.room.key, 'hex'))
   t.is(stored.value.peer, bayoDevice, 'and keeps it in the members sub-index')
+})
+
+test('notes, heard flags and waveforms survive a restart', async (t) => {
+  const store = new Corestore(await t.tmp())
+  const swarm = {
+    connections: [],
+    on() {},
+    removeListener() {},
+    join: () => ({ refresh: async () => {} }),
+    leave: async () => {},
+    joinPeer() {},
+    leavePeer() {}
+  }
+  const invite = Room.create()
+
+  const first = new Room(store, swarm, { invite, name: 'Ada' })
+  await first.ready()
+  first.startTalking('audio/aac')
+  first.talk(b4a.from('one'))
+  await first.stopTalking(900, [0.5, 1])
+  while (!first.notes()[0]?.ended) await new Promise((r) => setTimeout(r, 20))
+  const before = first.notes()
+  await first.close()
+
+  const second = new Room(store, swarm, { invite, name: 'Ada' })
+  await second.ready()
+  t.alike(
+    second.notes().map(({ id, ended, duration, wave }) => ({ id, ended, duration, wave })),
+    before.map(({ id, ended, duration, wave }) => ({ id, ended, duration, wave }))
+  )
+  await second.close()
+  await store.close()
 })
 
 test('outsiders cannot read the voice log', async (t) => {

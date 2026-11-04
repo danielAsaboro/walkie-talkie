@@ -23,7 +23,8 @@ test('a member photo travels through an encrypted, sparse profile Hyperdrive', a
   bayo.send({ type: 'join', invite, req: 1 })
 
   const seen = await bayo.next(
-    (m) => m.type === 'state' && m.state.channels[0]?.members.some((x) => x.name === 'Ada' && x.avatar),
+    (m) =>
+      m.type === 'state' && m.state.channels[0]?.members.some((x) => x.name === 'Ada' && x.avatar),
     30000
   )
   const member = seen.state.channels[0].members.find((x) => x.name === 'Ada')

@@ -9,7 +9,10 @@ const os = require('os')
 const fs = require('fs')
 const path = require('path')
 const b4a = require('b4a')
-const Room = require('../workers/lib/room')
+// WT_ROOM=bench/baseline/lib/room runs the same bench against an older Room
+const Room = require(
+  process.env.WT_ROOM ? require('path').resolve(process.env.WT_ROOM) : '../workers/lib/room'
+)
 
 const N = Number(process.argv[2] || 2000)
 
@@ -20,7 +23,9 @@ const swarm = {
   join() {
     return { refresh: async () => {} }
   },
-  leave: async () => {}
+  leave: async () => {},
+  joinPeer() {},
+  leavePeer() {}
 }
 
 async function main() {
@@ -63,7 +68,14 @@ async function main() {
 
   const mem = process.memoryUsage().heapUsed / 1e6
   console.log(
-    JSON.stringify({ notes: N, ingestMs: Math.round(ingest), snapshotMs: +snapshot.toFixed(2), snapshotBytes: size, markHeardMs: +heard.toFixed(3), heapMB: +mem.toFixed(1) })
+    JSON.stringify({
+      notes: N,
+      ingestMs: Math.round(ingest),
+      snapshotMs: +snapshot.toFixed(2),
+      snapshotBytes: size,
+      markHeardMs: +heard.toFixed(3),
+      heapMB: +mem.toFixed(1)
+    })
   )
   await room.close()
   await store.close()

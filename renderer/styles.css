@@ -882,29 +882,28 @@ input.mono {
 
 .wave {
   flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 2px;
   height: 28px;
+  min-width: 0;
 }
 
-.wave i {
-  flex: 1;
-  max-width: 3px;
-  min-height: 2px;
-  height: calc(var(--h) * 100%);
-  border-radius: 2px;
-  background: var(--text-3);
+.wave path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.wave .rest {
+  stroke: var(--text-3);
   opacity: 0.55;
 }
 
-.wave i.played {
-  background: var(--accent);
-  opacity: 1;
+.wave .played {
+  stroke: var(--accent);
 }
 
-.live .wave i {
-  background: var(--live);
+.live .wave .rest {
+  stroke: var(--live);
   opacity: 0.8;
 }
 

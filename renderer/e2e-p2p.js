@@ -138,7 +138,7 @@ const bayo = [
         15000
       )
       button.click()
-      await until(() => $('.note:not(.mine) .wave i.played'), 'playback progress', 15000)
+      await until(() => $('.note:not(.mine) .wave .played[d^="M"]'), 'playback progress', 15000)
     }
   ],
   [
@@ -159,6 +159,7 @@ const chidi = [
     async () => {
       await shared('invite', 120000)
       await shared('adaGone', 180000)
+      await shared('adaExited', 60000)
       await sleep(2000)
     }
   ],
@@ -189,7 +190,7 @@ const chidi = [
     async () => {
       const note = $$('.note:not(.mine)').find((n) => n.innerText.includes('Ada'))
       note.querySelector('.play').click()
-      await until(() => note.querySelector('.wave i.played'), 'playback progress', 20000)
+      await until(() => note.querySelector('.wave .played[d^="M"]'), 'playback progress', 20000)
       return { publish: { chidiDone: true } }
     }
   ]
@@ -229,7 +230,7 @@ const mac = [
         300000
       )
       note.click()
-      await until(() => $('.note:not(.mine) .wave i.played'), 'playback progress', 20000)
+      await until(() => $('.note:not(.mine) .wave .played[d^="M"]'), 'playback progress', 20000)
     }
   ]
 ]

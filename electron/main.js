@@ -22,6 +22,15 @@ const protocol = name
 const mainWorkerSpecifier = '/workers/main.js'
 
 const workers = new Map()
+const sidecars = new Set() // the Bare worker processes, so quitting ends them
+
+// Ask each worker to leave the swarm, then make sure it is gone
+function killWorkers() {
+  for (const sidecar of sidecars) {
+    sidecar.kill('SIGTERM')
+    setTimeout(() => sidecar.kill('SIGKILL'), 2000).unref()
+  }
+}
 
 const appName = productName ?? name
 
@@ -110,6 +119,8 @@ function getWorker(specifier) {
     appPath
   ])
   const pipe = new FramedStream(worker)
+  sidecars.add(worker)
+  worker.once('exit', () => sidecars.delete(worker))
 
   function sendWorkerStdout(data) {
     sendToAll('pear:worker:stdout:' + specifier, data)
@@ -122,6 +133,7 @@ function getWorker(specifier) {
   }
   function onBeforeQuit() {
     pipe.destroy()
+    killWorkers()
   }
   ipcMain.handle('pear:worker:writeIPC:' + specifier, (evt, data) => {
     return pipe.write(data)
@@ -247,7 +259,9 @@ async function runEndToEnd(win, dir) {
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify(results, null, 2))
   const failed = results.filter((r) => !r.ok).length
   console.log(`# ${count - failed}/${count} passed`)
-  app.exit(failed ? 1 : 0)
+  // app.exit skips before-quit, so end the workers here
+  killWorkers()
+  setTimeout(() => app.exit(failed ? 1 : 0), 500)
 }
 
 async function captureStates(win, dir) {
@@ -265,6 +279,7 @@ async function captureStates(win, dir) {
     const image = await win.webContents.capturePage()
     fs.writeFileSync(path.join(dir, name + '.png'), image.toPNG())
   }
+  killWorkers()
   app.quit()
 }
 

@@ -65,11 +65,19 @@ function ask(message) {
 
 onWorker((message) => {
   switch (message.type) {
-    case 'state':
-      remote = message.state
+    case 'state': {
+      // Channels whose notes didn't change arrive with notes: null
+      const previous = new Map(remote.channels.map((c) => [c.id, c.notes]))
+      remote = {
+        ...message.state,
+        channels: message.state.channels.map((c) =>
+          c.notes === null ? { ...c, notes: previous.get(c.id) || [] } : c
+        )
+      }
       local.booting = false
       emit()
       return
+    }
     case 'created':
     case 'joined':
     case 'audio':

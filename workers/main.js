@@ -46,7 +46,14 @@ if (config.updates) {
   swarm.join(pear.updater.drive.core.discoveryKey, { client: true, server: false })
 }
 
+// When Electron goes away the pipe closes: leave the swarm and exit, rather
+// than stay behind as a ghost peer that others keep seeing in reach
+pipe.on('close', () => goodbye.exit())
+pipe.on('error', () => goodbye.exit())
+
 goodbye(async () => {
+  // Never hang on the way out; a stuck teardown would keep the swarm alive
+  setTimeout(() => Bare.exit(0), 3000)
   await app.close()
   await swarm.destroy()
   if (pear) await pear.close()

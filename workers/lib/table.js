@@ -2,10 +2,8 @@
 //
 // A room can hold thousands of notes and the backend reads all of them every
 // time it builds a snapshot, so notes live as a structure of arrays: one typed
-// array per field, one row per note. Rows are addressed by index, members by
-// their position in Room#members, and a note handle packs both into one uint:
-//
-//   handle = member << 24 | row      (up to 255 members, 16M notes)
+// array per field, one row per note. Rows are addressed by index and members
+// by their position in Room#members, which is what each row stores.
 
 const WAVE = 48 // waveform bars per note, one byte each
 
@@ -127,8 +125,4 @@ class NoteTable {
   }
 }
 
-const handle = (member, row) => ((member << 24) | row) >>> 0
-const handleMember = (h) => h >>> 24
-const handleRow = (h) => h & 0xffffff
-
-module.exports = { Bitset, RowList, NoteTable, WAVE, handle, handleMember, handleRow }
+module.exports = { Bitset, RowList, NoteTable, WAVE }

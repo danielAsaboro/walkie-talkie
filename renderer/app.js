@@ -471,7 +471,7 @@ function groupByDay(notes) {
 function Note({ note, playing, onPlay, avatar }) {
   const isLive = note.status === 'live'
   const progress = playing ?? -1
-  const bars = isLive ? padBars(note.waveform) : note.waveform
+  const bars = isLive && note.waveform ? padBars(note.waveform) : levels(note)
   return html`<div class=${'note' + (note.self ? ' mine' : '')}>
     ${!note.self && html`<${Avatar} name=${note.name} src=${avatar} />`}
     <div class="note-body">
@@ -485,15 +485,7 @@ function Note({ note, playing, onPlay, avatar }) {
         >
           <${Icon} name=${playing !== null ? 'pause' : 'play'} size=${14} />
         </button>
-        <div class="wave">
-          ${bars.map(
-            (v, i) =>
-              html`<i
-                class=${progress >= 0 && i / bars.length <= progress ? 'played' : ''}
-                style=${`--h:${v}`}
-              />`
-          )}
-        </div>
+        <${Wave} bars=${bars} progress=${progress} />
         <span class="duration">${isLive ? 'Live' : formatDuration(note.duration)}</span>
       </div>
       <span class="note-meta">
@@ -503,6 +495,35 @@ function Note({ note, playing, onPlay, avatar }) {
       </span>
     </div>
   </div>`
+}
+
+// A note's 48 bar heights, 0 to 1: from the backend's hex bytes, or the mock's
+// arrays. Read straight into a typed array, no intermediate list.
+function levels(note) {
+  const out = new Float32Array(48)
+  if (typeof note.wave === 'string') {
+    for (let i = 0; i < 48; i++) out[i] = parseInt(note.wave.substr(i * 2, 2), 16) / 255
+  } else if (note.waveform) {
+    for (let i = 0; i < 48 && i < note.waveform.length; i++) out[i] = note.waveform[i]
+  }
+  return out
+}
+
+// One SVG with two paths, played and not yet, instead of 48 DOM nodes a note
+function Wave({ bars, progress }) {
+  const H = 28
+  let played = ''
+  let rest = ''
+  for (let i = 0; i < bars.length; i++) {
+    const h = Math.max(2, bars[i] * H)
+    const bar = `M${i * 4 + 1} ${(H - h) / 2}v${h}`
+    if (progress >= 0 && i / bars.length <= progress) played += bar
+    else rest += bar
+  }
+  return html`<svg class="wave" viewBox=${`0 0 ${bars.length * 4} ${H}`} preserveAspectRatio="none">
+    <path class="rest" d=${rest} />
+    <path class="played" d=${played} />
+  </svg>`
 }
 
 function padBars(bars) {
