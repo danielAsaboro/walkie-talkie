@@ -92,6 +92,9 @@ class Room extends ReadyResource {
     this.dialled = new Set()
     this.discovery = null
     this.openedAt = Date.now()
+    this._lookupEvery = opts.lookupEvery || 5000
+    this._probes = new Map() // device key -> { swarm, at }, dialled after a lookup
+    this._looking = null
 
     // Members are a flat array; a member's index is its id inside the room,
     // stored in note rows and in the online bitset. The local log is index 0.
@@ -187,21 +190,61 @@ class Room extends ReadyResource {
     // Flip from "looking for peers" to "offline" if nobody turns up
     this._searchTimer = setTimeout(() => this.emit('peers', this.peers), SEARCH_WINDOW + 100)
 
-    // Hyperswarm looks a topic up once, then about every 15 minutes. A peer
-    // that announced just after our lookup would stay invisible that long, so
-    // while nobody is connected, look again every few seconds.
+    // Hyperswarm looks a topic up when it joins, then every 10 to 12 minutes.
+    // A peer that announced just after our lookup would stay invisible that
+    // long, so while nobody is connected, look again every few seconds.
+    // Only look: refreshing the discovery would re-announce too, twenty signed
+    // records to twenty nodes each time, and Hyperswarm already re-announces
+    // on its own schedule.
     this._lookups = 0
     this._lookup = setInterval(() => {
-      if (this.peers > 0) return
+      this._dropProbes()
+      if (this.peers > 0 || this._looking) return
       this._lookups++
       if (this._lookups > 12 && this._lookups % 6 !== 0) return // then every 30s
-      for (const d of this.discoveries) d.refresh({ client: true, server: true }).catch(() => {})
-    }, 5000)
+      this._looking = Promise.all(this.swarms.map((swarm) => this._lookupOnly(swarm))).finally(
+        () => {
+          this._looking = null
+        }
+      )
+    }, this._lookupEvery)
+  }
+
+  // A plain DHT lookup of the topic. Each peer it finds is dialled with
+  // joinPeer for a while; members we keep dialling are in this.dialled.
+  async _lookupOnly(swarm) {
+    const self = swarm.keyPair ? b4a.toString(swarm.keyPair.publicKey, 'hex') : null
+    try {
+      for await (const data of swarm.dht.lookup(this.topic)) {
+        if (this.closing) return
+        for (const { publicKey } of data.peers) {
+          const hex = b4a.toString(publicKey, 'hex')
+          if (hex === self || this.dialled.has(hex) || this._probes.has(hex)) continue
+          this._probes.set(hex, { swarm, at: Date.now() })
+          swarm.joinPeer(publicKey)
+        }
+      }
+    } catch {
+      // offline, or the room closed mid-lookup: the next tick tries again
+    }
+  }
+
+  // A peer found by a lookup gets a few rounds to connect. Leaving it keeps
+  // any connection it made, and stops Hyperswarm retrying a stale record.
+  _dropProbes(all = false) {
+    const expired = Date.now() - this._lookupEvery * 6
+    for (const [hex, probe] of this._probes) {
+      if (!all && probe.at > expired) continue
+      this._probes.delete(hex)
+      if (!this.dialled.has(hex) || probe.swarm !== this.swarm)
+        probe.swarm.leavePeer(b4a.from(hex, 'hex'))
+    }
   }
 
   async _close() {
     clearTimeout(this._searchTimer)
     clearInterval(this._lookup)
+    this._dropProbes(true)
     clearTimeout(this._delivery)
     for (const swarm of this.swarms) {
       swarm.removeListener('connection', this._onconnection)

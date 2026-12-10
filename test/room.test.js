@@ -150,6 +150,38 @@ test('a blind courier carries notes it cannot read', async (t) => {
   t.is(b4a.toString(data), 'overtheriver')
 })
 
+test('while alone, a room looks the topic up without re-announcing', async (t) => {
+  const store = new Corestore(await t.tmp())
+  const found = b4a.alloc(32, 7)
+  const calls = { refresh: [], lookups: 0, joined: [], left: [] }
+  const swarm = {
+    connections: [],
+    keyPair: { publicKey: b4a.alloc(32, 1) },
+    dht: {
+      async *lookup() {
+        calls.lookups++
+        yield { peers: [{ publicKey: found }] }
+      }
+    },
+    on() {},
+    removeListener() {},
+    join: () => ({ refresh: async (opts) => calls.refresh.push(opts) }),
+    leave: async () => {},
+    joinPeer: (key) => calls.joined.push(b4a.toString(key, 'hex')),
+    leavePeer: (key) => calls.left.push(b4a.toString(key, 'hex'))
+  }
+
+  const room = new Room(store, swarm, { invite: Room.create(), name: 'Ada', lookupEvery: 20 })
+  await room.ready()
+  while (calls.lookups < 3) await new Promise((r) => setTimeout(r, 20))
+  await room.close()
+  await store.close()
+
+  t.is(calls.refresh.length, 0, 'the discovery is never refreshed, so never re-announced')
+  t.alike(calls.joined, [b4a.toString(found, 'hex')], 'a peer the lookup finds is dialled once')
+  t.alike(calls.left, [b4a.toString(found, 'hex')], 'and let go, since it never became a member')
+})
+
 test('notes, heard flags and waveforms survive a restart', async (t) => {
   const store = new Corestore(await t.tmp())
   const swarm = {
