@@ -3,3 +3,9 @@ node_modules/
 todo
 test/e2e/
 bench/baseline/
+/data/
+corestore/
+storage/
+.stores/
+.env
+*.env

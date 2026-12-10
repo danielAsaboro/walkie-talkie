@@ -4,6 +4,34 @@ Push-to-talk for teams on bad networks. When peers are connected you hear each o
 
 Built on the official [hello-pear-electron](https://github.com/holepunchto/hello-pear-electron) template: Electron for the window, a Bare worker for everything peer-to-peer.
 
+## What this demonstrates
+
+**The problem.** A field team on Nigerian mobile data, observers on election day or volunteers after a flood, loses signal all the time. A call drops and whatever was said is gone. Here every voice note is kept in its speaker's Hypercore, plays live when people are connected, and reaches the others the next time any two members meet, even if the speaker has gone offline. A courier can carry a channel's notes between groups without being able to hear them.
+
+**How it uses the stack.**
+
+- **Hypercore** gives each member an encrypted voice log; every member downloads every log so anyone can pass on anyone's notes.
+- **Hyperbee** is a local index of notes, members, read cursors and meta, split with `sub()`.
+- **Corestore** derives each channel's storage namespace from the invite.
+- **Protomux** gossips voice log keys on a channel beside replication, since Corestore never says which cores exist.
+- **Hyperswarm** finds the crew on a topic derived from the invite, and dials members it has met directly with `joinPeer`. While alone it looks the topic up without re-announcing.
+- **HyperDHT** runs locally on the LAN in no-internet mode, beaconed to the other devices.
+
+**Runs on** macOS as an Electron app built on hello-pear-electron (UI in Preact, P2P in a Bare worker), and on iPad as an Expo app with the same backend in a Bare worklet.
+
+**Tests.** 12 tests, 36 asserts, all passing, on a local DHT testnet. `npm run e2e:p2p` runs three real app instances over Hyperswarm.
+
+```bash
+npm run install:mac
+npm test
+npm start
+```
+
+**Lessons applied** from my Holepunch video scripts:
+
+- [`cff3289`](https://github.com/danielAsaboro/walkie-talkie/commit/cff32892d478bae6eb973e44ab05b2210a5ea038) Retry with a plain lookup, leave announcing to Hyperswarm (Hyperswarm script, 16:13)
+- [`a7eedb1`](https://github.com/danielAsaboro/walkie-talkie/commit/a7eedb1b39c27891b9c9098f2ef8507c616d8e12) Close a channel by destroying its own discovery sessions, not `swarm.leave` (Hyperswarm script, 17:16)
+
 ## Design phase
 
 `npm start` runs the real P2P backend. `npm run start:mock` runs the interface on `renderer/mock.js` instead, which fakes peers and can jump to any state. Press Cmd+Shift+D in the app to jump between states, or open one directly:
