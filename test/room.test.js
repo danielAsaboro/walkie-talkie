@@ -165,7 +165,7 @@ test('while alone, a room looks the topic up without re-announcing', async (t) =
     },
     on() {},
     removeListener() {},
-    join: () => ({ refresh: async (opts) => calls.refresh.push(opts) }),
+    join: () => ({ refresh: async (opts) => calls.refresh.push(opts), destroy: async () => {} }),
     leave: async () => {},
     joinPeer: (key) => calls.joined.push(b4a.toString(key, 'hex')),
     leavePeer: (key) => calls.left.push(b4a.toString(key, 'hex'))
@@ -182,13 +182,35 @@ test('while alone, a room looks the topic up without re-announcing', async (t) =
   t.alike(calls.left, [b4a.toString(found, 'hex')], 'and let go, since it never became a member')
 })
 
+test('closing a channel leaves a courier of the same channel on this device looking', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const store = new Corestore(await t.tmp())
+  const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  const invite = Room.create()
+  const member = new Room(store.session(), swarm, { invite, name: 'Ada' })
+  const courier = new Room(store.session(), swarm, { invite: Room.carryInvite(invite) })
+  await member.ready()
+  await courier.ready()
+  t.alike(member.topic, courier.topic, 'one topic for both')
+
+  await member.close()
+  const discovery = swarm.status(courier.topic)
+  t.ok(discovery && !discovery.destroyed, 'the courier still has its discovery')
+  await courier.close()
+  t.absent(swarm.status(courier.topic), 'and the last one out leaves the topic')
+})
+
 test('notes, heard flags and waveforms survive a restart', async (t) => {
   const store = new Corestore(await t.tmp())
   const swarm = {
     connections: [],
     on() {},
     removeListener() {},
-    join: () => ({ refresh: async () => {} }),
+    join: () => ({ refresh: async () => {}, destroy: async () => {} }),
     leave: async () => {},
     joinPeer() {},
     leavePeer() {}

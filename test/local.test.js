@@ -9,7 +9,7 @@ const offline = () => ({
   connections: new Set(),
   on() {},
   removeListener() {},
-  join: () => ({ refresh: async () => {} }),
+  join: () => ({ refresh: async () => {}, destroy: async () => {} }),
   leave: async () => {},
   joinPeer() {},
   leavePeer() {}

@@ -246,10 +246,11 @@ class Room extends ReadyResource {
     clearInterval(this._lookup)
     this._dropProbes(true)
     clearTimeout(this._delivery)
-    for (const swarm of this.swarms) {
-      swarm.removeListener('connection', this._onconnection)
-      await swarm.leave(this.topic)
-    }
+    // Destroy our own discovery sessions rather than swarm.leave(topic): leave
+    // ends every session on the topic, and a courier invite for this channel
+    // open on the same device shares the topic with us
+    for (const swarm of this.swarms) swarm.removeListener('connection', this._onconnection)
+    await Promise.all(this.discoveries.map((d) => d.destroy().catch(() => {})))
     for (const peer of this.dialled) this.swarm.leavePeer(b4a.from(peer, 'hex'))
     for (const channel of this.channels) channel.close()
     for (const member of this.members) if (member.stream) member.stream.destroy()
