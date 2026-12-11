@@ -19,7 +19,9 @@ Built on the official [hello-pear-electron](https://github.com/holepunchto/hello
 
 **Runs on** macOS as an Electron app built on hello-pear-electron (UI in Preact, P2P in a Bare worker), and on iPad as an Expo app with the same backend in a Bare worklet.
 
-**Tests.** 12 tests, 36 asserts, all passing, on a local DHT testnet. `npm run e2e:p2p` runs three real app instances over Hyperswarm.
+**State.** The desktop UI reads one Zustand store (`renderer/store.js`): backend snapshots in, actions for playback, the talk key and sheets, components subscribed by selector; `test/store.test.js` covers it in Node against a fake and the mock backend.
+
+**Tests.** 23 tests, 93 asserts, all passing; the P2P ones run on a local DHT testnet. `npm run e2e:p2p` runs three real app instances over Hyperswarm.
 
 ```bash
 npm run install:mac

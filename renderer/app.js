@@ -3,8 +3,7 @@ import {
   render,
   useEffect,
   useRef,
-  useState,
-  useCallback
+  useState
 } from '../node_modules/htm/preact/standalone.module.js'
 import { waveform } from './mock.js'
 
@@ -15,116 +14,51 @@ const { backend, SCENARIOS } = await import(useMock ? './mock.js' : './p2p.js')
 import { Recorder, playNote, requestMicrophone } from './audio.js'
 import { Icon, Mark } from './icons.js'
 import { buildTrack, playTrack, toWav, formatClock as clock } from './replay.js'
+import { createAppStore, selectActive, unheardCount, noteCount } from './store.js'
+import { useStore, shallow } from './use-store.js'
 
-const recorder = new Recorder()
-const SHORTEST = 400
-
-function useBackend() {
-  const [state, setState] = useState(null)
-  useEffect(() => {
-    const off = backend.subscribe(setState)
-    backend.start()
-    return off
-  }, [])
-  return state
-}
-
-// Playback is app-wide: one note at a time, queued like a real radio
-const player = { current: null, queue: [], listeners: new Set() }
-
-function notify() {
-  for (const fn of player.listeners) fn({ ...player.current })
-}
-
-function enqueue(channelId, notes) {
-  player.queue.push(...notes.map((note) => ({ channelId, note })))
-  if (!player.current) next()
-}
-
-function next() {
-  const item = player.queue.shift()
-  if (!item) {
-    player.current = null
-    notify()
-    return
-  }
-  const load = backend.loadAudio ? () => backend.loadAudio(item.channelId, item.note) : null
-  const handle = playNote(
-    item.note,
-    (progress) => {
-      player.current = { ...player.current, progress }
-      notify()
-    },
-    load
-  )
-  player.current = { id: item.note.id, progress: 0, handle }
-  notify()
-  handle.done.then(() => {
-    backend.markHeard(item.channelId, item.note.id)
-    next()
-  })
-}
-
-function stopPlayback() {
-  player.queue = []
-  if (player.current) player.current.handle.stop()
-}
-
-function usePlayer() {
-  const [current, setCurrent] = useState(null)
-  useEffect(() => {
-    const fn = (c) => setCurrent(c.id ? c : null)
-    player.listeners.add(fn)
-    return () => player.listeners.delete(fn)
-  }, [])
-  return current
-}
+// App state lives in one Zustand store (store.js); components select slices
+const store = createAppStore({ backend, playNote, recorder: new Recorder() })
+const { actions } = store.getState()
+const useApp = (selector, equal) => useStore(store, selector, equal)
 
 function App() {
-  const state = useBackend()
-  const [sheet, setSheet] = useState(null)
-  const [toast, setToast] = useState(null)
+  const { loaded, crashed, booting, profile, mic, sheet, toast } = useApp(
+    (s) => ({
+      loaded: s.loaded,
+      crashed: s.crashed,
+      booting: s.booting,
+      profile: s.profile,
+      mic: s.mic,
+      sheet: s.sheet,
+      toast: s.toast
+    }),
+    shallow
+  )
   const [dev, setDev] = useState(false)
+
+  useEffect(() => actions.connect(), [])
 
   useEffect(() => {
     const onkey = (e) => {
       if (e.metaKey && e.shiftKey && e.code === 'KeyD') setDev((v) => !v)
-      if (e.code === 'Escape') setSheet(null)
+      if (e.code === 'Escape') actions.closeSheet()
     }
     window.addEventListener('keydown', onkey)
     return () => window.removeEventListener('keydown', onkey)
   }, [])
 
-  const say = useCallback((text, tone = 'neutral') => {
-    setToast({ text, tone, id: Date.now() })
-  }, [])
-
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), 2600)
-    return () => clearTimeout(t)
-  }, [toast])
-
-  // A new scenario (or a fresh start) closes whatever sheet was open
-  const scene = state && state.scene
-  useEffect(() => setSheet(null), [scene])
-
-  if (state === null) return null
+  if (!loaded) return null
 
   let screen
-  if (state.crashed) screen = html`<${Crashed} />`
-  else if (state.booting) screen = html`<${Boot} />`
-  else if (state.profile === null) screen = html`<${Onboarding} mic=${state.mic} />`
-  else screen = html`<${Shell} state=${state} openSheet=${setSheet} say=${say} />`
+  if (crashed) screen = html`<${Crashed} />`
+  else if (booting) screen = html`<${Boot} />`
+  else if (profile === null) screen = html`<${Onboarding} mic=${mic} />`
+  else screen = html`<${Shell} />`
 
   return html`
     ${screen}
-    ${
-      sheet &&
-      state.profile &&
-      !state.crashed &&
-      html`<${Sheet} kind=${sheet} state=${state} close=${() => setSheet(null)} say=${say} />`
-    }
+    ${sheet && profile && !crashed && html`<${Sheet} kind=${sheet} close=${actions.closeSheet} />`}
     ${toast && html`<div class=${'toast ' + toast.tone} key=${toast.id}>${toast.text}</div>`}
     ${dev && html`<${DevPanel} close=${() => setDev(false)} />`}
   `
@@ -145,7 +79,7 @@ function Crashed() {
       <span class="blank-icon"><${Icon} name="alert" size=${20} /></span>
       <h2>Walkie Talkie stopped</h2>
       <p>The background peer exited. Your channels and notes are saved on this Mac.</p>
-      <button class="btn primary" onClick=${() => backend.restart()}>
+      <button class="btn primary" onClick=${actions.restart}>
         <${Icon} name="restart" /> Restart
       </button>
     </div>
@@ -162,7 +96,7 @@ function Onboarding({ mic }) {
   async function allow() {
     setAsking(true)
     const result = await requestMicrophone()
-    backend.setMic(result)
+    actions.setMic(result)
     setAsking(false)
   }
 
@@ -223,7 +157,7 @@ function Onboarding({ mic }) {
                   <div class="actions">
                     <button
                       class="btn primary"
-                      onClick=${() => backend.finishOnboarding(name.trim())}
+                      onClick=${() => actions.finishOnboarding(name.trim())}
                     >
                       Open Walkie Talkie
                     </button>
@@ -243,7 +177,7 @@ function Onboarding({ mic }) {
                       </button>
                       <button
                         class="btn ghost"
-                        onClick=${() => backend.finishOnboarding(name.trim())}
+                        onClick=${() => actions.finishOnboarding(name.trim())}
                       >
                         Continue without it
                       </button>
@@ -267,47 +201,50 @@ function Onboarding({ mic }) {
 
 // Main shell: sidebar and channel
 
-function Shell({ state, openSheet, say }) {
-  const active = state.channels.find((c) => c.id === state.activeId) || null
+function Shell() {
+  const { update, active, mic, demo } = useApp(
+    (s) => ({
+      update: s.update,
+      active: selectActive(s),
+      mic: s.mic,
+      demo: s.demo === 'recording'
+    }),
+    shallow
+  )
   return html`<div class="shell">
-    <${Sidebar} state=${state} openSheet=${openSheet} />
+    <${Sidebar} />
     <main class="main">
       ${
-        state.update === 'ready' &&
+        update === 'ready' &&
         html`<div class="banner">
           <span>A new version is ready</span>
-          <button class="btn small" onClick=${() => backend.applyUpdate()}>
-            Restart to update
-          </button>
+          <button class="btn small" onClick=${actions.applyUpdate}>Restart to update</button>
         </div>`
       }
       ${
         active
-          ? html`<${Channel}
-              key=${active.id}
-              channel=${active}
-              mic=${state.mic}
-              openSheet=${openSheet}
-              say=${say}
-              demo=${state.demo === 'recording'}
-            />`
-          : html`<${NoChannels} openSheet=${openSheet} />`
+          ? html`<${Channel} key=${active.id} channel=${active} mic=${mic} demo=${demo} />`
+          : html`<${NoChannels} />`
       }
     </main>
   </div>`
 }
 
-function Sidebar({ state, openSheet }) {
+function Sidebar() {
+  const { channels, activeId, profile } = useApp(
+    (s) => ({ channels: s.channels, activeId: s.activeId, profile: s.profile }),
+    shallow
+  )
   return html`<aside class="sidebar">
     <div class="drag sidebar-top" />
     <div class="brand"><${Mark} size=${20} /><span>Walkie Talkie</span></div>
     <div class="section-label">Channels</div>
     <nav class="channel-list">
-      ${state.channels.map((ch) => {
-        const unheard = ch.notes.filter((n) => !n.self && !n.heard && n.status !== 'live').length
+      ${channels.map((ch) => {
+        const unheard = unheardCount(ch)
         return html`<button
-          class=${'channel-row' + (ch.id === state.activeId ? ' active' : '')}
-          onClick=${() => backend.open(ch.id)}
+          class=${'channel-row' + (ch.id === activeId ? ' active' : '')}
+          onClick=${() => actions.open(ch.id)}
         >
           <${Led} status=${ledFor(ch)} />
           <span class="channel-name">${ch.name}</span>
@@ -316,22 +253,22 @@ function Sidebar({ state, openSheet }) {
       })}
     </nav>
     <div class="sidebar-actions">
-      <button class="side-action" onClick=${() => openSheet('create')}>
+      <button class="side-action" onClick=${() => actions.openSheet('create')}>
         <${Icon} name="plus" /> New channel
       </button>
-      <button class="side-action" onClick=${() => openSheet('join')}>
+      <button class="side-action" onClick=${() => actions.openSheet('join')}>
         <${Icon} name="link" /> Join with invite
       </button>
     </div>
-    <button class="profile" onClick=${() => openSheet('settings')}>
-      <${Avatar} name=${state.profile.name} src=${state.profile.avatar} />
-      <span>${state.profile.name}</span>
+    <button class="profile" onClick=${() => actions.openSheet('settings')}>
+      <${Avatar} name=${profile.name} src=${profile.avatar} />
+      <span>${profile.name}</span>
       <${Icon} name="settings" />
     </button>
   </aside>`
 }
 
-function NoChannels({ openSheet }) {
+function NoChannels() {
   return html`<div class="center-screen">
     <div class="drag main-drag" />
     <div class="blank">
@@ -339,8 +276,10 @@ function NoChannels({ openSheet }) {
       <h2>No channels yet</h2>
       <p>Start one for your crew, or join theirs with an invite.</p>
       <div class="actions center">
-        <button class="btn primary" onClick=${() => openSheet('create')}>New channel</button>
-        <button class="btn" onClick=${() => openSheet('join')}>Join with invite</button>
+        <button class="btn primary" onClick=${() => actions.openSheet('create')}>
+          New channel
+        </button>
+        <button class="btn" onClick=${() => actions.openSheet('join')}>Join with invite</button>
       </div>
     </div>
   </div>`
@@ -364,7 +303,7 @@ function statusText(ch) {
 
 // A courier's channel: it holds the crew's encrypted logs and passes them on,
 // but has no key to play them, so there's no timeline and no talk key
-function Carrying({ channel, openSheet }) {
+function Carrying({ channel }) {
   const c = channel.carrying || { logs: 0, blocks: 0, bytes: 0 }
   return html`<div class="channel">
     <header class="bar glass">
@@ -377,7 +316,7 @@ function Carrying({ channel, openSheet }) {
         >
       </div>
       <div class="bar-end">
-        <button class="icon-btn" title="Channel info" onClick=${() => openSheet('info')}>
+        <button class="icon-btn" title="Channel info" onClick=${() => actions.openSheet('info')}>
           <${Icon} name="info" size=${18} />
         </button>
       </div>
@@ -409,10 +348,10 @@ function formatBytes(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB'
 }
 
-function Channel({ channel, mic, openSheet, say, demo }) {
-  if (channel.courier) return html`<${Carrying} channel=${channel} openSheet=${openSheet} />`
+function Channel({ channel, mic, demo }) {
+  if (channel.courier) return html`<${Carrying} channel=${channel} />`
   const list = useRef(null)
-  const current = usePlayer()
+  const current = useApp((s) => s.playing)
   const live = channel.notes.find((n) => n.status === 'live')
   const unheard = channel.notes.filter((n) => !n.self && !n.heard && n.status === 'done')
   const [replay, setReplay] = useState(null)
@@ -430,8 +369,8 @@ function Channel({ channel, mic, openSheet, say, demo }) {
       seen.current.add(n.id)
       // Live notes play as they stream in; the mock voices them in full
       if (n.status === 'live') {
-        if (!backend.playsLive) enqueue(channel.id, [{ ...n, waveform: waveform() }])
-      } else if (Date.now() - n.time - n.duration < 6000) enqueue(channel.id, [n])
+        if (!backend.playsLive) actions.play(channel.id, [{ ...n, waveform: waveform() }])
+      } else if (Date.now() - n.time - n.duration < 6000) actions.play(channel.id, [n])
     }
   }, [channel.notes])
 
@@ -454,16 +393,13 @@ function Channel({ channel, mic, openSheet, say, demo }) {
         >
           <${Icon} name="replay" size=${18} />
         </button>
-        <button class="icon-btn" title="Channel info" onClick=${() => openSheet('info')}>
+        <button class="icon-btn" title="Channel info" onClick=${() => actions.openSheet('info')}>
           <${Icon} name="info" size=${18} />
         </button>
       </div>
     </header>
 
-    ${
-      replay &&
-      html`<${ReplayBar} channel=${channel} replay=${replay} setReplay=${setReplay} say=${say} />`
-    }
+    ${replay && html`<${ReplayBar} channel=${channel} replay=${replay} setReplay=${setReplay} />`}
 
     <div class="timeline" ref=${list}>
       ${
@@ -475,7 +411,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
                       <p>Looking for peers on this channel</p>`
                   : html`<p>No messages yet</p>`
               }
-              <button class="btn small" onClick=${() => openSheet('info')}>
+              <button class="btn small" onClick=${() => actions.openSheet('info')}>
                 <${Icon} name="copy" /> Share invite
               </button>
             </div>`
@@ -491,10 +427,7 @@ function Channel({ channel, mic, openSheet, say, demo }) {
                         avatar=${channel.members.find((m) => m.id === n.from)?.avatar}
                         playing=${current && current.id === n.id ? current.progress : null}
                         replaying=${replay && replay.current === n.id}
-                        onPlay=${() =>
-                          current && current.id === n.id
-                            ? stopPlayback()
-                            : enqueue(channel.id, [n])}
+                        onPlay=${() => actions.toggle(channel.id, n)}
                       />`
                   )}
                 </div>`
@@ -506,12 +439,12 @@ function Channel({ channel, mic, openSheet, say, demo }) {
       unheard.length > 1 &&
       !current &&
       !replay &&
-      html`<button class="catch-up glass" onClick=${() => enqueue(channel.id, unheard)}>
+      html`<button class="catch-up glass" onClick=${() => actions.play(channel.id, unheard)}>
         <${Icon} name="play" size=${12} /> Play ${unheard.length} missed
       </button>`
     }
 
-    <${Dock} channel=${channel} mic=${mic} live=${live} say=${say} demo=${demo} />
+    <${Dock} channel=${channel} mic=${mic} live=${live} demo=${demo} />
   </div>`
 }
 
@@ -537,20 +470,22 @@ function groupByDay(notes) {
 const isDone = (n) => n.ended || n.status === 'done'
 
 // The whole channel as one track: built, then played, then savable as a file
-function ReplayBar({ channel, replay, setReplay, say }) {
+function ReplayBar({ channel, replay, setReplay }) {
   const handle = useRef(null)
   const track = useRef(null)
 
   useEffect(() => {
     let cancelled = false
-    stopPlayback()
+    actions.stopPlayback()
     const notes = channel.notes.filter(isDone)
     const load = backend.loadAudio ? (note) => backend.loadAudio(channel.id, note) : null
     buildTrack(notes, load, (progress) => !cancelled && setReplay({ phase: 'preparing', progress }))
       .then((built) => {
         if (cancelled) return
         track.current = built
-        if (built.skipped) say(`${built.skipped} notes couldn't be decoded and were skipped`)
+        if (built.skipped) {
+          actions.say(`${built.skipped} notes couldn't be decoded and were skipped`)
+        }
         handle.current = playTrack(built, (progress, mark, t) => {
           // A last frame can land after Close; it must not reopen the bar
           if (cancelled) return
@@ -561,7 +496,7 @@ function ReplayBar({ channel, replay, setReplay, say }) {
         })
       })
       .catch(() => {
-        say("Couldn't build the replay")
+        actions.say("Couldn't build the replay")
         setReplay(null)
       })
     return () => {
@@ -693,106 +628,42 @@ function Delivery({ note }) {
 
 // The radio face: the one rich object on the screen
 
-function Dock({ channel, mic, live, say, demo }) {
-  const [phase, setPhase] = useState('idle')
-  const [level, setLevel] = useState(0)
-  const [elapsed, setElapsed] = useState(0)
-  const holding = useRef(false)
-  const starting = useRef(null)
-  const streaming = useRef(null)
+function Dock({ channel, mic, live, demo }) {
+  const recording = useApp((s) => s.recording)
+  const [fake, setFake] = useState(demo ? { phase: 'recording', level: 0, elapsed: 0 } : null)
 
   // The review scenario fakes a held key with a moving level
   useEffect(() => {
     if (!demo) return
-    setPhase('recording')
     const startedAt = Date.now()
+    setFake((f) => f || { phase: 'recording', level: 0, elapsed: 0 })
     const t = setInterval(() => {
-      setElapsed(Date.now() - startedAt + 4200)
-      setLevel(0.35 + Math.abs(Math.sin(Date.now() / 180)) * 0.5)
+      setFake({
+        phase: 'recording',
+        elapsed: Date.now() - startedAt + 4200,
+        level: 0.35 + Math.abs(Math.sin(Date.now() / 180)) * 0.5
+      })
     }, 60)
     return () => clearInterval(t)
   }, [demo])
 
-  const start = useCallback(async () => {
-    if (holding.current || live) return
-    if (mic === 'denied') {
-      say('Turn on the microphone in System Settings to talk')
-      return
-    }
-    holding.current = true
-    stopPlayback()
-    setPhase('recording')
-    // With a streaming backend, slices go out live once the key has been held
-    // long enough to count as a note; a quick tap sends nothing
-    const stream = backend.talk ? { started: false, held: [], mime: null } : null
-    streaming.current = stream
-    const begin = Date.now()
-    const ondata = stream
-      ? (bytes, mime) => {
-          stream.mime = mime
-          stream.held.push(bytes)
-          if (Date.now() - begin >= SHORTEST) flush(stream)
-        }
-      : null
-    try {
-      starting.current = recorder.start((l, ms) => {
-        setLevel(l)
-        setElapsed(ms)
-      }, ondata)
-      await starting.current
-    } catch {
-      holding.current = false
-      setPhase('idle')
-      backend.setMic('denied')
-    }
-  }, [live, mic])
-
-  const stop = useCallback(async () => {
-    if (!holding.current) return
-    holding.current = false
-    // Released before the microphone opened: wait for it, then stop
-    await starting.current?.catch(() => {})
-    const result = await recorder.stop()
-    setLevel(0)
-    setElapsed(0)
-    if (!result || result.duration < SHORTEST) {
-      setPhase('short')
-      setTimeout(() => setPhase('idle'), 1400)
-      return
-    }
-    const stream = streaming.current
-    if (stream) {
-      await result.sent
-      flush(stream)
-      if (stream.started) backend.talk.end(channel.id, result)
-    } else {
-      backend.sendNote(channel.id, result)
-    }
-    setPhase('idle')
-  }, [channel.id])
-
-  function flush(stream) {
-    if (!stream.started && stream.held.length) {
-      stream.started = true
-      backend.talk.start(channel.id, stream.mime)
-    }
-    for (const bytes of stream.held.splice(0)) backend.talk.chunk(channel.id, bytes)
-  }
+  const { phase, level, elapsed } = demo && fake ? fake : recording
+  const start = () => actions.startTalking(channel.id)
 
   useEffect(() => {
     const down = (e) => {
       if (e.code !== 'Space' || e.repeat || e.target.closest?.('input, textarea, button')) return
       e.preventDefault()
-      start()
+      actions.startTalking(channel.id)
     }
-    const up = (e) => e.code === 'Space' && stop()
+    const up = (e) => e.code === 'Space' && actions.stopTalking()
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [start, stop])
+  }, [channel.id])
 
   let status = ledFor(channel)
   let readout = statusText(channel)
@@ -816,7 +687,7 @@ function Dock({ channel, mic, live, say, demo }) {
       pressed=${phase === 'recording'}
       disabled=${mic === 'denied' || !!live}
       onDown=${start}
-      onUp=${stop}
+      onUp=${actions.stopTalking}
       hint=${
         mic === 'denied'
           ? null
@@ -900,22 +771,22 @@ function Avatar({ name, online, short, src }) {
 
 // Sheets
 
-function Sheet({ kind, state, close, say }) {
-  const active = state.channels.find((c) => c.id === state.activeId)
+function Sheet({ kind, close }) {
+  const active = useApp(selectActive)
   return html`<div class="scrim" onPointerDown=${(e) => e.target === e.currentTarget && close()}>
     <div class="sheet glass" role="dialog">
       <button class="icon-btn sheet-close" onClick=${close} aria-label="Close">
         <${Icon} name="x" />
       </button>
-      ${kind === 'create' && html`<${CreateSheet} close=${close} say=${say} />`}
+      ${kind === 'create' && html`<${CreateSheet} close=${close} />`}
       ${kind === 'join' && html`<${JoinSheet} close=${close} />`}
-      ${kind === 'info' && active && html`<${InfoSheet} channel=${active} close=${close} say=${say} state=${state} />`}
-      ${kind === 'settings' && html`<${SettingsSheet} state=${state} close=${close} />`}
+      ${kind === 'info' && active && html`<${InfoSheet} channel=${active} close=${close} />`}
+      ${kind === 'settings' && html`<${SettingsSheet} close=${close} />`}
     </div>
   </div>`
 }
 
-function CreateSheet({ close, say }) {
+function CreateSheet({ close }) {
   const [name, setName] = useState('')
   const [phase, setPhase] = useState('form')
   const [channel, setChannel] = useState(null)
@@ -923,7 +794,7 @@ function CreateSheet({ close, say }) {
   async function create(e) {
     e.preventDefault()
     setPhase('creating')
-    setChannel(await backend.createChannel(name.trim()))
+    setChannel(await actions.createChannel(name.trim()))
     setPhase('done')
   }
 
@@ -931,7 +802,7 @@ function CreateSheet({ close, say }) {
     return html`<div class="sheet-body">
       <h2>${channel.name} is ready</h2>
       <p>Send this invite to your crew. Anyone with it can join and hear the channel.</p>
-      <${InviteCode} code=${channel.invite} say=${say} />
+      <${InviteCode} code=${channel.invite} />
       <div class="actions end"><button class="btn primary" onClick=${close}>Done</button></div>
     </div>`
   }
@@ -968,7 +839,7 @@ function JoinSheet({ close }) {
     setError(null)
     setPhase('joining')
     try {
-      await backend.joinChannel(code.replace(/\s/g, ''))
+      await actions.joinChannel(code.replace(/\s/g, ''))
       close()
     } catch (err) {
       setError(err.message)
@@ -1007,12 +878,12 @@ function JoinSheet({ close }) {
   </form>`
 }
 
-function InviteCode({ code, say, label = 'Copy invite' }) {
+function InviteCode({ code, label = 'Copy invite' }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
     await writeClipboard(code)
     setCopied(true)
-    say('Invite copied')
+    actions.say('Invite copied')
     setTimeout(() => setCopied(false), 1600)
   }
   return html`<div class="invite">
@@ -1025,28 +896,28 @@ function InviteCode({ code, say, label = 'Copy invite' }) {
   </div>`
 }
 
-function InfoSheet({ channel, close, say, state }) {
+function InfoSheet({ channel, close }) {
+  const avatar = useApp((s) => s.profile && s.profile.avatar)
   const [leaving, setLeaving] = useState(false)
   return html`<div class="sheet-body">
     <h2>${channel.name}</h2>
     <span class="bar-status"><${Led} status=${ledFor(channel)} /> ${statusText(channel)}</span>
     <div class="group">
       <div class="group-label">${channel.courier ? 'Carry invite' : 'Invite'}</div>
-      <${InviteCode} code=${channel.invite} say=${say} />
+      <${InviteCode} code=${channel.invite} />
     </div>
     ${
       channel.carry &&
       html`<div class="group">
         <div class="group-label">Carry invite · relays this channel, can't listen</div>
-        <${InviteCode} code=${channel.carry} say=${say} label="Copy carry invite" />
+        <${InviteCode} code=${channel.carry} label="Copy carry invite" />
       </div>`
     }
     <div class="group">
       <div class="group-label">Members</div>
       <ul class="members">
         <li>
-          <${Avatar} name="You" src=${state.profile && state.profile.avatar} /><span>You</span
-          ><span class="muted">This Mac</span>
+          <${Avatar} name="You" src=${avatar} /><span>You</span><span class="muted">This Mac</span>
         </li>
         ${channel.members.map(
           (m) =>
@@ -1070,7 +941,7 @@ function InfoSheet({ channel, close, say, state }) {
                 <button class="btn ghost" onClick=${() => setLeaving(false)}>Keep</button>
                 <button
                   class="btn danger"
-                  onClick=${() => (backend.leaveChannel(channel.id), close())}
+                  onClick=${() => (actions.leaveChannel(channel.id), close())}
                 >
                   Leave
                 </button>
@@ -1084,18 +955,27 @@ function InfoSheet({ channel, close, say, state }) {
   </div>`
 }
 
-function SettingsSheet({ state, close }) {
-  const [name, setName] = useState(state.profile.name)
-  const notes = state.channels.reduce((n, c) => n + c.notes.length, 0)
+function SettingsSheet({ close }) {
+  const { profile, mic, network, channels, notes } = useApp(
+    (s) => ({
+      profile: s.profile,
+      mic: s.mic,
+      network: s.network,
+      channels: s.channels.length,
+      notes: noteCount(s)
+    }),
+    shallow
+  )
+  const [name, setName] = useState(profile.name)
   return html`<form
     class="sheet-body"
-    onSubmit=${(e) => (e.preventDefault(), backend.rename(name.trim()), close())}
+    onSubmit=${(e) => (e.preventDefault(), actions.rename(name.trim()), close())}
   >
     <h2>Settings</h2>
     <div class="photo-row">
-      <${Avatar} name=${state.profile.name} src=${state.profile.avatar} />
+      <${Avatar} name=${profile.name} src=${profile.avatar} />
       <label class="btn small">
-        ${state.profile.avatar ? 'Change photo' : 'Add photo'}
+        ${profile.avatar ? 'Change photo' : 'Add photo'}
         <input type="file" accept="image/*" hidden onChange=${pickPhoto} />
       </label>
     </div>
@@ -1105,50 +985,50 @@ function SettingsSheet({ state, close }) {
     </label>
     <dl class="facts">
       <dt>Microphone</dt>
-      <dd>${state.mic === 'denied' ? 'Off in System Settings' : 'On while you hold the key'}</dd>
+      <dd>${mic === 'denied' ? 'Off in System Settings' : 'On while you hold the key'}</dd>
       <dt>Notes kept for relaying</dt>
-      <dd class="mono">${notes} across ${state.channels.length} channels</dd>
+      <dd class="mono">${notes} across ${channels} channels</dd>
       ${
-        state.network &&
+        network &&
         html`<dt>Network</dt>
           <dd>
             ${
-              state.network.firewalled
-                ? state.network.randomized
+              network.firewalled
+                ? network.randomized
                   ? 'Behind a strict NAT, holepunching may fail'
                   : 'Behind a firewall, reached by holepunching'
                 : 'Reachable directly'
             }
           </dd>
           <dt>Connections</dt>
-          <dd class="mono">${state.network.connections}</dd>`
+          <dd class="mono">${network.connections}</dd>`
       }
       <dt>Version</dt>
       <dd class="mono">${window.bridge?.pkg?.().version || '0.1.0'}</dd>
     </dl>
     ${
-      state.network &&
-      state.network.local &&
+      network &&
+      network.local &&
       html`<div class="local-net">
         <div>
           <strong>Local network</strong>
           <span class="muted">
             ${
-              state.network.local.role === 'host'
-                ? `Hosting on ${state.network.local.host} · ${state.network.local.connections} connected`
-                : state.network.local.role === 'member'
-                  ? `Joined ${state.network.local.host} · ${state.network.local.connections} connected`
+              network.local.role === 'host'
+                ? `Hosting on ${network.local.host} · ${network.local.connections} connected`
+                : network.local.role === 'member'
+                  ? `Joined ${network.local.host} · ${network.local.connections} connected`
                   : 'For crews on one Wi-Fi or hotspot with no internet'
             }
           </span>
         </div>
         ${
-          state.network.local.role === 'host'
-            ? html`<button type="button" class="btn small" onClick=${() => backend.localStop()}>
+          network.local.role === 'host'
+            ? html`<button type="button" class="btn small" onClick=${actions.localStop}>
                 Stop
               </button>`
-            : state.network.local.role === null &&
-              html`<button type="button" class="btn small" onClick=${() => backend.localHost()}>
+            : network.local.role === null &&
+              html`<button type="button" class="btn small" onClick=${actions.localHost}>
                 Host
               </button>`
         }
@@ -1174,7 +1054,7 @@ async function pickPhoto(e) {
   const h = bitmap.height * scale
   canvas.getContext('2d').drawImage(bitmap, (size - w) / 2, (size - h) / 2, w, h)
   const url = canvas.toDataURL('image/jpeg', 0.8)
-  backend.setAvatar(url.slice(url.indexOf(',') + 1))
+  actions.setAvatar(url.slice(url.indexOf(',') + 1))
 }
 
 function DevPanel({ close }) {
@@ -1185,7 +1065,7 @@ function DevPanel({ close }) {
     </div>
     ${SCENARIOS.map(
       ([id, label]) =>
-        html`<button class="dev-row" onClick=${() => backend.scenario(id)}>${label}</button>`
+        html`<button class="dev-row" onClick=${() => actions.scenario(id)}>${label}</button>`
     )}
   </div>`
 }
@@ -1222,6 +1102,7 @@ const click = (sel, after = 300) =>
   `setTimeout(() => document.querySelector(${JSON.stringify(sel)})?.click(), ${after})`
 const s = (id) => `window.__mock.scenario('${id}')`
 window.__mock = backend
+window.__store = store
 window.__captures = [
   ['01-boot', s('loading'), 400],
   ['02-onboarding-intro', s('first-run'), 600],
