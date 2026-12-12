@@ -1,5 +1,7 @@
 # Walkie Talkie
 
+[![ci](https://github.com/danielAsaboro/walkie-talkie/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielAsaboro/walkie-talkie/actions/workflows/ci.yml?query=branch%3Amain)
+
 Push-to-talk for teams on bad networks. When peers are connected you hear each other live. When the link drops, every voice note is kept in a Hypercore and reaches the others the next time any two members meet, even if the person who recorded it is gone by then.
 
 Built on the official [hello-pear-electron](https://github.com/holepunchto/hello-pear-electron) template: Electron for the window, a Bare worker for everything peer-to-peer.
