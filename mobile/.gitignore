@@ -6,3 +6,4 @@ worklet/lib/
 .expo/
 src/mock.js
 src/store.js
+src/call.js

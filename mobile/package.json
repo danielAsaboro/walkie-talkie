@@ -4,7 +4,7 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib && cp ../renderer/mock.js src/mock.js && cp ../renderer/store.js src/store.js",
+    "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib && cp ../renderer/mock.js src/mock.js && cp ../renderer/store.js src/store.js && cp ../renderer/call.js src/call.js",
     "typecheck": "npm run sync && tsc --noEmit",
     "bundle": "npm run sync && bare-pack --host ios-arm64 --host ios-arm64-simulator --host ios-x64-simulator --linked --out ./src/worklet.bundle.js ./worklet/main.js && npm run link",
     "ios": "npm run bundle && expo run:ios",

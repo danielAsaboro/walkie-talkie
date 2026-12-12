@@ -18,6 +18,9 @@
 // has. No persist: the backend already keeps the open channel and the mic.
 
 import { createStore, subscribeWithSelector } from './zustand.js'
+import { createCalls, isCallActive } from './call.js'
+
+export { CALL_TIMING, isCallActive, readStats, reduceCall } from './call.js'
 
 // A hold shorter than this sends nothing
 export const SHORTEST = 400
@@ -46,14 +49,53 @@ export function mirrorState() {
   return { ...MIRRORED, loaded: false }
 }
 
+// `call` is the live call, if any (see call.js); `callStats` its stats line,
+// on its own key so a tick redraws only that line; `callDevices` the
+// microphones and speakers to pick from during a call
 export function uiState() {
-  return { sheet: null, toast: null, playing: null, recording: idle }
+  return {
+    sheet: null,
+    toast: null,
+    playing: null,
+    recording: idle,
+    call: null,
+    callStats: null,
+    callDevices: null
+  }
 }
 
-// The audio pieces and the clock are passed in so tests run without a browser
-export function createApp({ backend, playNote, recorder, now = Date.now }) {
+// The audio pieces and the clock are passed in so tests run without a browser.
+// `rtc` (renderer/rtc.js) turns on live calls where the backend can signal
+// them (`backend.call`); the iPad passes none.
+export function createApp({ backend, playNote, recorder, now = Date.now, rtc = null, timing }) {
   const mirror = createStore()(subscribeWithSelector(mirrorState))
   const ui = createStore()(subscribeWithSelector(uiState))
+
+  // One rule for the microphone: a live call has it. While a call is up the
+  // talk key is off and notes aren't played aloud; they wait in the channel.
+  const onCall = () => isCallActive(ui.getState().call)
+  const calls =
+    rtc && backend.call
+      ? createCalls({
+          ui,
+          mirror,
+          signaling: backend.call,
+          rtc,
+          now,
+          timing,
+          say: (text) => actions.say(text),
+          hooks: {
+            async before() {
+              actions.stopPlayback()
+              backend.call.hold?.(true)
+              await actions.stopTalking()
+            },
+            after() {
+              backend.call.hold?.(false)
+            }
+          }
+        })
+      : null
 
   let queue = []
   let handle = null
@@ -115,8 +157,12 @@ export function createApp({ backend, playNote, recorder, now = Date.now }) {
           loaded: true
         })
       })
+      const offCalls = calls ? calls.subscribe() : null
       backend.start()
-      return off
+      return () => {
+        off()
+        if (offCalls) offCalls()
+      }
     },
 
     openSheet(sheet) {
@@ -134,6 +180,7 @@ export function createApp({ backend, playNote, recorder, now = Date.now }) {
 
     // Playback is app-wide: one note at a time, queued like a real radio
     play(channelId, notes) {
+      if (onCall()) return
       queue.push(...notes.map((note) => ({ channelId, note })))
       if (!handle) next()
     },
@@ -152,6 +199,10 @@ export function createApp({ backend, playNote, recorder, now = Date.now }) {
       const { channels, mic } = mirror.getState()
       const channel = channels.find((c) => c.id === channelId)
       if (talk || !channel || channel.notes.some((n) => n.status === 'live')) return
+      if (onCall()) {
+        actions.say("You're on a call")
+        return
+      }
       if (mic === 'denied') {
         actions.say('Turn on the microphone in System Settings to talk')
         return
@@ -207,6 +258,16 @@ export function createApp({ backend, playNote, recorder, now = Date.now }) {
       ui.setState({ recording: idle })
     },
 
+    // Live calls (call.js). Without calls on this platform these do nothing.
+    call: (channelId, memberId) => calls?.start(channelId, memberId),
+    acceptCall: () => calls?.accept(),
+    declineCall: () => calls?.decline(),
+    hangUp: () => calls?.hangUp(),
+    toggleMute: () => calls?.toggleMute(),
+    pickInput: (deviceId) => calls?.pickInput(deviceId),
+    pickOutput: (deviceId) => calls?.pickOutput(deviceId),
+    refreshDevices: () => calls?.refreshDevices(),
+
     // Straight through to the backend, which answers with a new snapshot
     open: (id) => backend.open(id),
     micAnswered: (mic) => backend.setMic(mic),
@@ -223,7 +284,7 @@ export function createApp({ backend, playNote, recorder, now = Date.now }) {
     scenario: (id) => backend.scenario(id)
   }
 
-  return { mirror, ui, actions }
+  return { mirror, ui, actions, canCall: calls !== null }
 }
 
 // Selectors, shared by both apps' hooks and the tests. The ones building an
@@ -250,5 +311,11 @@ export const selectCounts = (s) => ({ channels: s.channels.length, notes: noteCo
 
 export const unheardCount = (ch) =>
   ch.notes.filter((n) => !n.self && !n.heard && n.status !== 'live').length
+
+export const selectCall = (s) => s.call
+
+export const selectCallStats = (s) => s.callStats
+
+export const selectCallDevices = (s) => s.callDevices
 
 export const noteCount = (s) => s.channels.reduce((n, c) => n + c.notes.length, 0)
