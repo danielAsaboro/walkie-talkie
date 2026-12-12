@@ -3,14 +3,18 @@
 // joined at once and speaks JSON over a FramedStream `pipe`:
 //
 //   in   hello, set-profile, set-avatar, create, join, leave, talk-start,
-//        talk-chunk, talk-end, play, heard
+//        talk-chunk, talk-end, play, heard, call-signal
 //
 // Each device also owns a profile Hyperdrive holding its photo. Its key and
 // encryption key travel in the member's PROFILE block, so only channel members
 // can read it, and they download just /avatar.jpg from it (sparse).
 //   out  state (a snapshot, debounced; a channel's `notes` is null when they
 //        are unchanged since the last one), audio, live-start, live-chunk,
-//        live-end, arrived, created, joined, failed, error
+//        live-end, arrived, created, joined, failed, error, call-signal
+//
+// call-signal carries a live call's signalling (renderer/call.js) between
+// this window and one member: { channel, to | from, call, kind, data }. When
+// that member isn't connected right now, the window gets kind 'unreachable'.
 
 const Hyperbee = require('hyperbee')
 const Hyperdrive = require('hyperdrive')
@@ -145,6 +149,18 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
       }
       case 'heard':
         return room && room.markHeard(message.id)
+      case 'call-signal': {
+        const { to, call, kind, data } = message
+        if (room && room.signal(to, { call, kind, data })) return
+        return send({
+          type: 'call-signal',
+          channel: message.channel,
+          from: to,
+          call,
+          kind: 'unreachable',
+          data: ''
+        })
+      }
       default:
         send({ type: 'error', message: 'Unknown message: ' + message.type })
     }
@@ -184,6 +200,7 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
       send({ type: 'live-chunk', channel: room.id, id, data: b4a.toString(data, 'base64') })
     )
     room.on('live-end', (id) => send({ type: 'live-end', channel: room.id, id }))
+    room.on('signal', (signal) => send({ type: 'call-signal', channel: room.id, ...signal }))
 
     await room.ready()
     await settings.put('channels/' + room.id, { invite: room.invite, title: room.title })
@@ -241,6 +258,8 @@ module.exports = function backend({ pipe, store, swarm, onraw = null }) {
         carry: room.courier ? null : Room.carryInvite(room.invite),
         carrying: room.courier ? room.carrying() : null,
         invite: room.invite,
+        // Our own member id here, which a call compares to settle glare
+        self: room.courier ? null : b4a.toString(room.key, 'hex'),
         status: room.status,
         members: room
           .listMembers()

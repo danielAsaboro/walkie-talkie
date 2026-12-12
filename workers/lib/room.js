@@ -1,6 +1,7 @@
 const ReadyResource = require('ready-resource')
 const Hyperbee = require('hyperbee')
 const Protomux = require('protomux')
+const Hypercore = require('hypercore')
 const crypto = require('hypercore-crypto')
 const id = require('hypercore-id-encoding')
 const b4a = require('b4a')
@@ -596,8 +597,41 @@ class Room extends ReadyResource {
           .catch(() => {})
       }
     })
+    // Older peers ignore a message type they don't know
+    channel.signal = channel.addMessage({
+      encoding: messages.signal,
+      onmessage: (m) => this._onsignal(channel, m)
+    })
     this.channels.add(channel)
     channel.open()
+  }
+
+  // Calls (renderer/call.js): offers, answers, ICE candidates and call
+  // control go to one member, on the members channel of a connection to them.
+  // No server: if we aren't connected to them right now, it returns false.
+  signal(to, { call, kind, data = '' }) {
+    if (this.courier || !this.local.keyPair) return false
+    let channel = null
+    for (const c of this.channels) if (c.paired && c.remote === to) channel = c
+    if (channel === null) return false
+    const m = { topic: this.topic, from: this.local.key, to: b4a.from(to, 'hex'), call, kind, data }
+    const signature = crypto.sign(messages.signedBytes(m), this.local.keyPair.secretKey)
+    channel.signal.send({ ...m, signer: this.local.keyPair.publicKey, signature })
+    return true
+  }
+
+  // A signal counts only if it is addressed to our log, comes from the member
+  // this connection introduced itself as, and is signed by that member's log
+  // key pair for this channel. Couriers neither send nor receive calls.
+  _onsignal(channel, m) {
+    if (this.courier || !channel.remote) return
+    if (!b4a.equals(m.to, this.local.key)) return
+    const from = b4a.toString(m.from, 'hex')
+    if (from !== channel.remote || this._memberIndex(from) <= 0) return
+    if (!b4a.equals(Hypercore.key(m.signer), m.from)) return
+    const signed = messages.signedBytes({ ...m, topic: this.topic })
+    if (!crypto.verify(signed, m.signature, m.signer)) return
+    this.emit('signal', { from, call: m.call, kind: m.kind, data: m.data })
   }
 
   _knownKeys() {

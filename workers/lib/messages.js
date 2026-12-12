@@ -111,4 +111,79 @@ const keys = {
   }
 }
 
-module.exports = { PROFILE, CHUNK, END, CHANNEL, block, keys }
+// Call signalling (renderer/call.js), also on the members channel: one
+// offer, answer, ICE candidate or call control message from one member to
+// another. `data` is the JSON the two windows exchange; the worker only checks
+// who it is from and to. The sender signs it with its voice log's key pair, so
+// one member can't speak for another, and the signature covers the room's
+// topic, so a message can't be replayed into another channel.
+const signable = {
+  preencode(state, m) {
+    c.fixed32.preencode(state, m.topic)
+    c.fixed32.preencode(state, m.from)
+    c.fixed32.preencode(state, m.to)
+    c.string.preencode(state, m.call)
+    c.string.preencode(state, m.kind)
+    c.string.preencode(state, m.data)
+  },
+  encode(state, m) {
+    c.fixed32.encode(state, m.topic)
+    c.fixed32.encode(state, m.from)
+    c.fixed32.encode(state, m.to)
+    c.string.encode(state, m.call)
+    c.string.encode(state, m.kind)
+    c.string.encode(state, m.data)
+  },
+  decode(state) {
+    return {
+      topic: c.fixed32.decode(state),
+      from: c.fixed32.decode(state),
+      to: c.fixed32.decode(state),
+      call: c.string.decode(state),
+      kind: c.string.decode(state),
+      data: c.string.decode(state)
+    }
+  }
+}
+
+const SIGNAL_NAMESPACE = b4a.from('walkie-talkie/call-signal')
+
+// The bytes a signal's signature covers
+function signedBytes(m) {
+  return b4a.concat([SIGNAL_NAMESPACE, c.encode(signable, m)])
+}
+
+// On the wire the topic is left out: both ends know it from the channel
+const signal = {
+  preencode(state, m) {
+    c.fixed32.preencode(state, m.from)
+    c.fixed32.preencode(state, m.to)
+    c.string.preencode(state, m.call)
+    c.string.preencode(state, m.kind)
+    c.string.preencode(state, m.data)
+    c.fixed32.preencode(state, m.signer)
+    c.fixed64.preencode(state, m.signature)
+  },
+  encode(state, m) {
+    c.fixed32.encode(state, m.from)
+    c.fixed32.encode(state, m.to)
+    c.string.encode(state, m.call)
+    c.string.encode(state, m.kind)
+    c.string.encode(state, m.data)
+    c.fixed32.encode(state, m.signer)
+    c.fixed64.encode(state, m.signature)
+  },
+  decode(state) {
+    return {
+      from: c.fixed32.decode(state),
+      to: c.fixed32.decode(state),
+      call: c.string.decode(state),
+      kind: c.string.decode(state),
+      data: c.string.decode(state),
+      signer: c.fixed32.decode(state),
+      signature: c.fixed64.decode(state)
+    }
+  }
+}
+
+module.exports = { PROFILE, CHUNK, END, CHANNEL, block, keys, signal, signedBytes }
