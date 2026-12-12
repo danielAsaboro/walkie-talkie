@@ -236,8 +236,9 @@ class Room extends ReadyResource {
     for (const [hex, probe] of this._probes) {
       if (!all && probe.at > expired) continue
       this._probes.delete(hex)
-      if (!this.dialled.has(hex) || probe.swarm !== this.swarm)
+      if (!this.dialled.has(hex) || probe.swarm !== this.swarm) {
         probe.swarm.leavePeer(b4a.from(hex, 'hex'))
+      }
     }
   }
 
