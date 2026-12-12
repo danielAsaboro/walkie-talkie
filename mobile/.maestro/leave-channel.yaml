@@ -1,0 +1,23 @@
+# Proves: a channel can be left from its info sheet, after a confirm step, and
+# the app goes back to the empty channel list
+appId: com.asaboro.walkietalkie
+---
+- runFlow: subflows/fresh-start.yaml
+- extendedWaitUntil:
+    visible: New channel
+    timeout: 30000
+- tapOn: New channel
+- tapOn: Site crew
+- inputText: Night shift
+- tapOn: Create channel
+- extendedWaitUntil:
+    visible: Done
+    timeout: 30000
+- tapOn: Done
+- tapOn: Channel info
+- assertVisible: This iPad
+- tapOn: Leave channel
+- tapOn: Leave
+- extendedWaitUntil:
+    visible: No channels yet
+    timeout: 30000

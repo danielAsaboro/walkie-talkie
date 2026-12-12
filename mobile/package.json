@@ -9,6 +9,7 @@
     "test": "npm run sync && jest",
     "bundle": "npm run sync && bare-pack --host ios-arm64 --host ios-arm64-simulator --host ios-x64-simulator --linked --out ./src/worklet.bundle.js ./worklet/main.js && npm run link",
     "ios": "npm run bundle && expo run:ios",
+    "e2e:ios": "maestro test .maestro",
     "ios:device": "npm run bundle && expo run:ios --device",
     "link": "bare-link --preset ios --out node_modules/react-native-bare-kit/ios/addons worklet/main.js"
   },

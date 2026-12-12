@@ -1,0 +1,10 @@
+# Proves: a first launch asks for a name and the microphone, then opens on an
+# empty channel list that offers to start or join one
+appId: com.asaboro.walkietalkie
+---
+- runFlow: subflows/fresh-start.yaml
+- extendedWaitUntil:
+    visible: No channels yet
+    timeout: 30000
+- assertVisible: New channel
+- assertVisible: Join with invite

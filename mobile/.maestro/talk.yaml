@@ -1,0 +1,20 @@
+# Proves: holding the talk key records a voice note and sends it to the open
+# channel, where it shows up as your note, ready to play back
+appId: com.asaboro.walkietalkie
+---
+- runFlow: subflows/fresh-start.yaml
+- extendedWaitUntil:
+    visible: New channel
+    timeout: 30000
+- tapOn: New channel
+- tapOn: Site crew
+- inputText: Site crew
+- tapOn: Create channel
+- extendedWaitUntil:
+    visible: Done
+    timeout: 30000
+- tapOn: Done
+- longPressOn: Hold to talk
+- extendedWaitUntil:
+    visible: Play your note
+    timeout: 30000

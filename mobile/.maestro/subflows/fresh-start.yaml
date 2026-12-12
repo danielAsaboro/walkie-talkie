@@ -1,0 +1,23 @@
+# A fresh install, onboarded as Daniel with the microphone allowed
+appId: com.asaboro.walkietalkie
+---
+- launchApp:
+    clearState: true
+    permissions:
+      microphone: allow
+- extendedWaitUntil:
+    visible: Talk to your crew, even when the network drops
+    timeout: 60000
+- tapOn: Get started
+- tapOn: Daniel
+- inputText: Daniel
+- tapOn: Continue
+- runFlow:
+    when:
+      visible: Allow microphone
+    commands:
+      - tapOn: Allow microphone
+- extendedWaitUntil:
+    visible: You're on the air
+    timeout: 30000
+- tapOn: Open Walkie Talkie

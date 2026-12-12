@@ -1,0 +1,22 @@
+# Proves: the worklet creates a channel offline, hands back an invite to share,
+# and opens the channel with the talk key ready
+appId: com.asaboro.walkietalkie
+---
+- runFlow: subflows/fresh-start.yaml
+- extendedWaitUntil:
+    visible: New channel
+    timeout: 30000
+- tapOn: New channel
+- tapOn: Site crew
+- inputText: Night shift
+- tapOn: Create channel
+- extendedWaitUntil:
+    visible: Night shift is ready
+    timeout: 30000
+- assertVisible: Copy invite
+- tapOn: Done
+- extendedWaitUntil:
+    visible: Hold to talk
+    timeout: 30000
+- assertVisible: No messages yet|Looking for peers on this channel
+- assertVisible: Hold the key to talk
