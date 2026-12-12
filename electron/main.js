@@ -48,6 +48,14 @@ const updates = cmd.flags.updates
 
 if (pearStore) app.setPath('userData', pearStore)
 
+// WT_FAKE_MEDIA=1: Chromium's fake microphone and no permission prompt, with
+// sound off, for the live call end-to-end run (npm run e2e:call)
+if (process.env.WT_FAKE_MEDIA) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream')
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
+  app.commandLine.appendSwitch('mute-audio')
+}
+
 ipcMain.on('pkg', (evt) => {
   evt.returnValue = pkg
 })
@@ -207,6 +215,8 @@ async function createWindow() {
     query.mock = '1'
   }
   if (process.env.WT_E2E_ROLE) query.role = process.env.WT_E2E_ROLE
+  // WT_STUN=off (LAN only) or a stun: URL overrides the calls setting
+  if (process.env.WT_STUN) query.stun = process.env.WT_STUN
   await win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query })
 
   // WT_CAPTURE=<dir> screenshots every mock scenario, for design review

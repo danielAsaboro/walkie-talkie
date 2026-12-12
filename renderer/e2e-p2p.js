@@ -2,6 +2,8 @@
 // starts Ada and Bayo with separate storage; they swap the invite through a
 // shared file that electron/main.js exposes as window.__shared.
 
+import { storesForDebugging } from './state.js'
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const $ = (sel) => document.querySelector(sel)
 const $$ = (sel) => [...document.querySelectorAll(sel)]
@@ -316,7 +318,184 @@ const lan = [
   ]
 ]
 
-export const steps = { ada, bayo, chidi, dami, mac, lan }[
+// A live call between two instances (npm run e2e:call, test/e2e-call.js),
+// with Chromium's fake microphone. Ada calls Bayo from channel info; both
+// reach connected and receive audio; Ada mutes and both ends see her level
+// drop; Ada hangs up; then the talk key works again.
+const call = () => storesForDebugging.ui.getState().call
+const stats = () => storesForDebugging.ui.getState().callStats
+const log = (line) => console.log('[call] ' + line)
+
+async function phase(want, ms = 60000) {
+  await until(() => call() && call().phase === want, 'call ' + want, ms)
+}
+
+// bytesReceived keeps growing across stats ticks: audio is arriving
+async function receiving(who) {
+  await until(() => stats() && stats().bytesIn > 0, 'first stats', 15000)
+  const first = stats().bytesIn
+  await sleep(4500)
+  const s = stats()
+  log(
+    `${who} inbound-rtp bytesReceived ${first} -> ${s.bytesIn}, ${s.kbpsIn} kbps in, ` +
+      `${s.kbpsOut} kbps out, rtt ${s.rtt} ms, loss ${s.loss}%`
+  )
+  if (!(s.bytesIn > first)) throw new Error('No audio arriving: ' + first + ' -> ' + s.bytesIn)
+  const line = await until(() => $('.call-stats'), 'stats line', 5000)
+  log(`${who} stats line: "${line.innerText}"`)
+}
+
+// The loudest of a few 2 s intervals of one stats level
+async function loudest(key, ticks = 3) {
+  let max = 0
+  for (let i = 0; i < ticks; i++) {
+    await sleep(2100)
+    max = Math.max(max, (stats() && stats()[key]) || 0)
+  }
+  return max
+}
+
+const caller = [
+  ['Ada onboards', () => onboard('Ada')],
+  [
+    'Ada creates "Call crew" and shares the invite',
+    async () => {
+      await click('.blank .btn', 'New channel')
+      await type('.sheet input', 'Call crew')
+      await click('.sheet .btn.primary', 'Create channel')
+      await see('Call crew is ready', 15000)
+      const invite = $('.invite code').innerText.replace(/\s/g, '')
+      await click('.sheet .btn', 'Done')
+      return { publish: { invite } }
+    }
+  ],
+  ['Ada sees Bayo come in reach', () => see('1 of 1 in reach', 90000)],
+  [
+    'Ada calls Bayo from channel info',
+    async () => {
+      await click('[title="Channel info"]')
+      await click('[title="Call Bayo"]')
+      await phase('ringing', 5000)
+      log('Ada ringing, call ' + call().id)
+      window.__ringingAt = Date.now()
+    }
+  ],
+  [
+    'The call connects',
+    async () => {
+      await phase('connected')
+      log(`Ada connected ${Date.now() - window.__ringingAt} ms after she pressed Call`)
+    }
+  ],
+  ["Ada receives Bayo's audio", () => receiving('Ada')],
+  [
+    'The talk key is off during the call',
+    async () => {
+      const key = await until(() => $('.radio-dock .key'), 'talk key')
+      if (!key.disabled) throw new Error('The talk key should be disabled on a call')
+      await see('On a call', 2000)
+    }
+  ],
+  [
+    'Ada mutes and her outbound level drops',
+    async () => {
+      await shared('bayoHeard', 60000)
+      const before = await loudest('level')
+      await click('.call [title="Mute"]')
+      if (!call().muted) throw new Error('Not muted')
+      await sleep(2100) // a full stats interval after the switch
+      const after = await loudest('level')
+      log(`Ada outbound audio level (media-source RMS) before mute ${before}, after ${after}`)
+      if (!(before > 0.001)) throw new Error('No outbound level before muting: ' + before)
+      if (!(after < before / 10)) throw new Error(`Level did not drop: ${before} -> ${after}`)
+      return { publish: { adaMuted: true } }
+    }
+  ],
+  [
+    'Ada unmutes and hangs up',
+    async () => {
+      await shared('bayoSawMute', 60000)
+      await click('.call [title="Unmute"]')
+      await click('.call [title="Hang up"]')
+      await phase('ended', 5000)
+      log('Ada ended: ' + call().reason)
+      await until(() => call() === null, 'call bar to clear', 10000)
+    }
+  ],
+  [
+    'Push-to-talk works again after the call',
+    async () => {
+      await talk(1500)
+      await until(() => $$('.note.mine').length > 0, 'own note', 8000)
+      return { publish: { adaTalked: true } }
+    }
+  ],
+  ['Ada waits for Bayo to get the note', () => shared('bayoGotNote', 60000)]
+]
+
+const callee = [
+  ['Bayo onboards', () => onboard('Bayo')],
+  [
+    'Bayo joins with the invite',
+    async () => {
+      const invite = await shared('invite')
+      await click('.blank .btn', 'Join with invite')
+      await type('.sheet input', invite)
+      await click('.sheet .btn.primary', 'Join')
+      await until(() => !$('.sheet'), 'join to finish', 15000)
+      await see('Call crew', 90000)
+      await see('1 of 1 in reach', 90000)
+    }
+  ],
+  [
+    'Ada rings, Bayo accepts',
+    async () => {
+      await until(() => $('.call.incoming'), 'incoming call', 90000)
+      log('Bayo sees: ' + $('.call').innerText.replace(/\s+/g, ' '))
+      await click('.call .btn', 'Accept')
+    }
+  ],
+  ['The call connects', () => phase('connected')],
+  [
+    "Bayo receives Ada's audio",
+    async () => {
+      await receiving('Bayo')
+      const level = await loudest('inLevel')
+      log('Bayo inbound audio level (inbound-rtp RMS) while Ada is unmuted ' + level)
+      if (!(level > 0.001)) throw new Error('Silent inbound audio: ' + level)
+      return { publish: { bayoHeard: true, bayoLevel: level } }
+    }
+  ],
+  [
+    "Bayo hears Ada's mute as silence",
+    async () => {
+      await shared('adaMuted', 60000)
+      const level = await loudest('inLevel')
+      const was = window.__shared.bayoLevel
+      log(`Bayo inbound audio level after Ada muted ${level} (was ${was})`)
+      if (!(level < was / 10)) throw new Error('Still hearing Ada: ' + level)
+      return { publish: { bayoSawMute: true } }
+    }
+  ],
+  [
+    'Ada hangs up and Bayo sees the call end',
+    async () => {
+      await phase('ended', 30000)
+      log('Bayo ended: ' + call().reason)
+      if (call().reason !== 'remote-hangup') throw new Error('Ended as ' + call().reason)
+    }
+  ],
+  [
+    "Bayo gets Ada's push-to-talk note after the call",
+    async () => {
+      await shared('adaTalked', 60000)
+      await until(() => $$('.note:not(.mine)').length > 0, "Ada's note", 30000)
+      return { publish: { bayoGotNote: true } }
+    }
+  ]
+]
+
+export const steps = { ada, bayo, chidi, dami, mac, lan, caller, callee }[
   new URLSearchParams(location.search).get('role')
 ]
 
