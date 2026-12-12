@@ -374,10 +374,11 @@ const caller = [
     'Ada calls Bayo from channel info',
     async () => {
       await click('[title="Channel info"]')
-      await click('[title="Call Bayo"]')
-      await phase('ringing', 5000)
-      log('Ada ringing, call ' + call().id)
       window.__ringingAt = Date.now()
+      await click('[title="Call Bayo"]')
+      // On a fast path Bayo may have answered before we look
+      await until(() => call() && call().direction === 'outgoing', 'outgoing call', 5000)
+      log(`Ada placed call ${call().id}, now ${call().phase}`)
     }
   ],
   [
