@@ -5,3 +5,4 @@ src/worklet.bundle.js
 worklet/lib/
 .expo/
 src/mock.js
+src/store.js

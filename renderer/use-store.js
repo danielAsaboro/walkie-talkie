@@ -5,7 +5,7 @@
 // selector that builds an object or array).
 
 import { useEffect, useReducer, useRef } from '../node_modules/htm/preact/standalone.module.js'
-import { shallow } from '../node_modules/zustand/esm/vanilla/shallow.mjs'
+import { shallow } from './zustand.js'
 
 export { shallow }
 

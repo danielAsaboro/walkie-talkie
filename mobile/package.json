@@ -4,7 +4,8 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib && cp ../renderer/mock.js src/mock.js",
+    "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib && cp ../renderer/mock.js src/mock.js && cp ../renderer/store.js src/store.js",
+    "typecheck": "npm run sync && tsc --noEmit",
     "bundle": "npm run sync && bare-pack --host ios-arm64 --host ios-arm64-simulator --host ios-x64-simulator --linked --out ./src/worklet.bundle.js ./worklet/main.js && npm run link",
     "ios": "npm run bundle && expo run:ios",
     "ios:device": "npm run bundle && expo run:ios --device",
@@ -42,7 +43,8 @@
     "react-native-bare-kit": "^0.16.0",
     "react-native-safe-area-context": "~5.6.2",
     "react-native-svg": "15.15.3",
-    "ready-resource": "^1.2.0"
+    "ready-resource": "^1.2.0",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@types/react": "~19.2.10",

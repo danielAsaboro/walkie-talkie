@@ -6,35 +6,36 @@ import {
   useState
 } from '../node_modules/htm/preact/standalone.module.js'
 import { waveform } from './mock.js'
-
-// The mock drives design review and the click-through; everything else talks
-// to the real P2P worker
-const useMock = new URLSearchParams(location.search).has('mock')
-const { backend, SCENARIOS } = await import(useMock ? './mock.js' : './p2p.js')
-import { Recorder, playNote, requestMicrophone } from './audio.js'
+import { requestMicrophone } from './audio.js'
 import { Icon, Mark } from './icons.js'
 import { buildTrack, playTrack, toWav, formatClock as clock } from './replay.js'
-import { createAppStore, selectActive, unheardCount, noteCount } from './store.js'
-import { useStore, shallow } from './use-store.js'
-
-// App state lives in one Zustand store (store.js); components select slices
-const store = createAppStore({ backend, playNote, recorder: new Recorder() })
-const { actions } = store.getState()
-const useApp = (selector, equal) => useStore(store, selector, equal)
+import { unheardCount } from './store.js'
+// App state (state.js): the backend this window talks to, actions, and named hooks
+import {
+  SCENARIOS,
+  actions,
+  backend,
+  storesForDebugging,
+  useActiveChannel,
+  useActiveId,
+  useBoot,
+  useChannels,
+  useCounts,
+  useDemoRecording,
+  useMic,
+  useNetwork,
+  usePlaying,
+  useProfile,
+  useRecording,
+  useSheet,
+  useToast,
+  useUpdate
+} from './state.js'
 
 function App() {
-  const { loaded, crashed, booting, profile, mic, sheet, toast } = useApp(
-    (s) => ({
-      loaded: s.loaded,
-      crashed: s.crashed,
-      booting: s.booting,
-      profile: s.profile,
-      mic: s.mic,
-      sheet: s.sheet,
-      toast: s.toast
-    }),
-    shallow
-  )
+  const { loaded, crashed, booting, signedIn, mic } = useBoot()
+  const sheet = useSheet()
+  const toast = useToast()
   const [dev, setDev] = useState(false)
 
   useEffect(() => actions.connect(), [])
@@ -53,12 +54,12 @@ function App() {
   let screen
   if (crashed) screen = html`<${Crashed} />`
   else if (booting) screen = html`<${Boot} />`
-  else if (profile === null) screen = html`<${Onboarding} mic=${mic} />`
+  else if (!signedIn) screen = html`<${Onboarding} mic=${mic} />`
   else screen = html`<${Shell} />`
 
   return html`
     ${screen}
-    ${sheet && profile && !crashed && html`<${Sheet} kind=${sheet} close=${actions.closeSheet} />`}
+    ${sheet && signedIn && !crashed && html`<${Sheet} kind=${sheet} close=${actions.closeSheet} />`}
     ${toast && html`<div class=${'toast ' + toast.tone} key=${toast.id}>${toast.text}</div>`}
     ${dev && html`<${DevPanel} close=${() => setDev(false)} />`}
   `
@@ -96,7 +97,7 @@ function Onboarding({ mic }) {
   async function allow() {
     setAsking(true)
     const result = await requestMicrophone()
-    actions.setMic(result)
+    actions.micAnswered(result)
     setAsking(false)
   }
 
@@ -202,15 +203,10 @@ function Onboarding({ mic }) {
 // Main shell: sidebar and channel
 
 function Shell() {
-  const { update, active, mic, demo } = useApp(
-    (s) => ({
-      update: s.update,
-      active: selectActive(s),
-      mic: s.mic,
-      demo: s.demo === 'recording'
-    }),
-    shallow
-  )
+  const update = useUpdate()
+  const active = useActiveChannel()
+  const mic = useMic()
+  const demo = useDemoRecording()
   return html`<div class="shell">
     <${Sidebar} />
     <main class="main">
@@ -231,10 +227,9 @@ function Shell() {
 }
 
 function Sidebar() {
-  const { channels, activeId, profile } = useApp(
-    (s) => ({ channels: s.channels, activeId: s.activeId, profile: s.profile }),
-    shallow
-  )
+  const channels = useChannels()
+  const activeId = useActiveId()
+  const profile = useProfile()
   return html`<aside class="sidebar">
     <div class="drag sidebar-top" />
     <div class="brand"><${Mark} size=${20} /><span>Walkie Talkie</span></div>
@@ -351,7 +346,7 @@ function formatBytes(n) {
 function Channel({ channel, mic, demo }) {
   if (channel.courier) return html`<${Carrying} channel=${channel} />`
   const list = useRef(null)
-  const current = useApp((s) => s.playing)
+  const current = usePlaying()
   const live = channel.notes.find((n) => n.status === 'live')
   const unheard = channel.notes.filter((n) => !n.self && !n.heard && n.status === 'done')
   const [replay, setReplay] = useState(null)
@@ -629,7 +624,7 @@ function Delivery({ note }) {
 // The radio face: the one rich object on the screen
 
 function Dock({ channel, mic, live, demo }) {
-  const recording = useApp((s) => s.recording)
+  const recording = useRecording()
   const [fake, setFake] = useState(demo ? { phase: 'recording', level: 0, elapsed: 0 } : null)
 
   // The review scenario fakes a held key with a moving level
@@ -772,7 +767,7 @@ function Avatar({ name, online, short, src }) {
 // Sheets
 
 function Sheet({ kind, close }) {
-  const active = useApp(selectActive)
+  const active = useActiveChannel()
   return html`<div class="scrim" onPointerDown=${(e) => e.target === e.currentTarget && close()}>
     <div class="sheet glass" role="dialog">
       <button class="icon-btn sheet-close" onClick=${close} aria-label="Close">
@@ -897,7 +892,7 @@ function InviteCode({ code, label = 'Copy invite' }) {
 }
 
 function InfoSheet({ channel, close }) {
-  const avatar = useApp((s) => s.profile && s.profile.avatar)
+  const avatar = useProfile()?.avatar
   const [leaving, setLeaving] = useState(false)
   return html`<div class="sheet-body">
     <h2>${channel.name}</h2>
@@ -956,16 +951,10 @@ function InfoSheet({ channel, close }) {
 }
 
 function SettingsSheet({ close }) {
-  const { profile, mic, network, channels, notes } = useApp(
-    (s) => ({
-      profile: s.profile,
-      mic: s.mic,
-      network: s.network,
-      channels: s.channels.length,
-      notes: noteCount(s)
-    }),
-    shallow
-  )
+  const profile = useProfile()
+  const mic = useMic()
+  const network = useNetwork()
+  const { channels, notes } = useCounts()
   const [name, setName] = useState(profile.name)
   return html`<form
     class="sheet-body"
@@ -1054,7 +1043,7 @@ async function pickPhoto(e) {
   const h = bitmap.height * scale
   canvas.getContext('2d').drawImage(bitmap, (size - w) / 2, (size - h) / 2, w, h)
   const url = canvas.toDataURL('image/jpeg', 0.8)
-  actions.setAvatar(url.slice(url.indexOf(',') + 1))
+  actions.photoPicked(url.slice(url.indexOf(',') + 1))
 }
 
 function DevPanel({ close }) {
@@ -1102,7 +1091,7 @@ const click = (sel, after = 300) =>
   `setTimeout(() => document.querySelector(${JSON.stringify(sel)})?.click(), ${after})`
 const s = (id) => `window.__mock.scenario('${id}')`
 window.__mock = backend
-window.__store = store
+window.__store = storesForDebugging
 window.__captures = [
   ['01-boot', s('loading'), 400],
   ['02-onboarding-intro', s('first-run'), 600],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   FlatList,
   Modal,
@@ -16,20 +16,28 @@ import { LinearGradient } from 'expo-linear-gradient'
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect'
 import { BlurView } from 'expo-blur'
 import * as Clipboard from 'expo-clipboard'
-import * as Haptics from 'expo-haptics'
 import {
   RecordingPresets,
-  createAudioPlayer,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder
 } from 'expo-audio'
-import { File, Paths } from 'expo-file-system'
-import { backend, type Channel, type Note, type State } from './backend'
+import { backend, type Channel, type Note } from './backend'
+import { recorder } from './audio'
+import { unheardCount } from './store'
+import {
+  actions,
+  useActiveChannel,
+  useBoot,
+  useChannel,
+  useChannels,
+  useMic,
+  usePlaying,
+  useProfile,
+  useRecording,
+  useSheet
+} from './state'
 import { Icon } from './Icon'
-
-const SHORTEST = 400
-const MIME = 'audio/mp4'
 
 // Palette shared with the desktop app (renderer/styles.css)
 function useTheme() {
@@ -88,113 +96,45 @@ function Glass({ style, children }: { style?: any; children?: any }) {
   )
 }
 
-// Playback: one note at a time, like a real radio
-
-let queue: Promise<void> = Promise.resolve()
-let stopCurrent: (() => void) | null = null
-
-function play(channel: string, note: Note, onstate: (id: string | null, progress: number) => void) {
-  queue = queue.then(async () => {
-    onstate(note.id, 0)
-    try {
-      const { mime, bytes } = await backend.audio(channel, note.id)
-      const ext = mime.includes('webm') ? 'webm' : mime.includes('aac') ? 'aac' : 'm4a'
-      const file = new File(Paths.cache, `${note.id.replace(':', '-')}.${ext}`)
-      if (!file.exists) file.create()
-      file.write(bytes)
-      await new Promise<void>((resolve) => {
-        const player = createAudioPlayer(file.uri)
-        let finished = false
-        const finish = () => {
-          if (finished) return
-          finished = true
-          sub.remove()
-          player.remove()
-          stopCurrent = null
-          resolve()
-        }
-        const sub = player.addListener('playbackStatusUpdate', (s) => {
-          if (s.duration > 0) onstate(note.id, s.currentTime / s.duration)
-          if (s.didJustFinish) finish()
-        })
-        stopCurrent = finish
-        // A note this device can't decode must not hold up the queue
-        const limit = setTimeout(finish, Math.max(4000, (note.duration || 0) + 4000))
-        const done = finish
-        stopCurrent = () => {
-          clearTimeout(limit)
-          done()
-        }
-        player.play()
-      })
-      backend.heard(channel, note.id)
-    } catch (err) {
-      console.error(err)
-    }
-    onstate(null, 0)
-  })
-  return queue
-}
-
 // App
 
 export default function App() {
-  const [state, setState] = useState<State>({ booting: true, profile: null, channels: [] })
-  const [activeId, setActiveId] = useState<string | null>(null)
-  const [sheet, setSheet] = useState<string | null>(null)
-  const [mic, setMic] = useState<'unknown' | 'granted' | 'denied'>('unknown')
-  const [playing, setPlaying] = useState<{ id: string | null; progress: number }>({
-    id: null,
-    progress: 0
-  })
+  const { booting, signedIn, mic } = useBoot()
+  const sheet = useSheet()
+  const active = useActiveChannel()
+  const profile = useProfile()
   const t = useTheme()
+  // Made here, not in the dock, so it outlives a channel switch mid-hold
+  const device = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    numberOfChannels: 1,
+    bitRate: 64000,
+    isMeteringEnabled: true
+  })
 
-  useEffect(() => backend.subscribe(setState), [])
+  useEffect(() => recorder.attach(device), [device])
+  useEffect(() => actions.connect(), [])
   useEffect(() => {
     setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
   }, [])
-
-  const onplay = useCallback(
-    (id: string | null, progress: number) => setPlaying({ id, progress }),
-    []
-  )
 
   // A note that streamed live from the Mac, or landed whole, plays right away
   useEffect(() => {
     const live = new Set<string>()
     return backend.onEvent((m) => {
       if (m.type === 'live-start') live.add(m.note.id)
-      if (m.type === 'arrived') play(m.channel, m.note, onplay)
+      if (m.type === 'arrived') actions.play(m.channel, [m.note])
       if (m.type === 'live-end' && live.has(m.id)) {
         live.delete(m.id)
-        setTimeout(() => {
-          const note = { id: m.id } as Note
-          play(m.channel, note, onplay)
-        }, 300)
+        setTimeout(() => actions.play(m.channel, [{ id: m.id } as Note]), 300)
       }
     })
-  }, [onplay])
-
-  const channels = state.channels
-  const active = channels.find((c) => c.id === activeId) || channels[0] || null
+  }, [])
 
   let screen
-  if (state.booting) screen = <Boot />
-  else if (state.profile === null) screen = <Onboarding mic={mic} setMic={setMic} />
-  else {
-    screen = (
-      <Shell
-        state={state}
-        active={active}
-        open={setActiveId}
-        openSheet={setSheet}
-        mic={mic}
-        setMic={setMic}
-        playing={playing}
-        onplay={onplay}
-      />
-    )
-  }
+  if (booting) screen = <Boot />
+  else if (!signedIn) screen = <Onboarding mic={mic} />
+  else screen = <Shell />
 
   return (
     <SafeAreaProvider>
@@ -205,18 +145,16 @@ export default function App() {
           visible={sheet !== null}
           presentationStyle='formSheet'
           animationType='slide'
-          onRequestClose={() => setSheet(null)}
+          onRequestClose={actions.closeSheet}
         >
           <View style={[styles.fill, { backgroundColor: t.bg }]}>
-            {sheet === 'create' && (
-              <CreateSheet close={() => setSheet(null)} open={setActiveId} state={state} />
-            )}
-            {sheet === 'join' && <JoinSheet close={() => setSheet(null)} open={setActiveId} />}
+            {sheet === 'create' && <CreateSheet close={actions.closeSheet} />}
+            {sheet === 'join' && <JoinSheet close={actions.closeSheet} />}
             {sheet === 'info' && active && (
-              <InfoSheet channel={active} close={() => setSheet(null)} />
+              <InfoSheet channel={active} close={actions.closeSheet} />
             )}
-            {sheet === 'settings' && state.profile && (
-              <SettingsSheet name={state.profile.name} mic={mic} close={() => setSheet(null)} />
+            {sheet === 'settings' && profile && (
+              <SettingsSheet name={profile.name} mic={mic} close={actions.closeSheet} />
             )}
           </View>
         </Modal>
@@ -237,7 +175,7 @@ function Boot() {
 
 // Onboarding
 
-function Onboarding({ mic, setMic }: { mic: string; setMic: (m: any) => void }) {
+function Onboarding({ mic }: { mic: string }) {
   const t = useTheme()
   const { width } = useWindowDimensions()
   const [step, setStep] = useState(0)
@@ -246,7 +184,7 @@ function Onboarding({ mic, setMic }: { mic: string; setMic: (m: any) => void }) 
 
   async function allow() {
     const { granted } = await requestRecordingPermissionsAsync()
-    setMic(granted ? 'granted' : 'denied')
+    actions.micAnswered(granted ? 'granted' : 'denied')
   }
 
   return (
@@ -314,7 +252,7 @@ function Onboarding({ mic, setMic }: { mic: string; setMic: (m: any) => void }) 
               ) : (
                 <Button
                   title={mic === 'granted' ? 'Open Walkie Talkie' : 'Continue without it'}
-                  onPress={() => backend.setProfile(name.trim())}
+                  onPress={() => actions.finishOnboarding(name.trim())}
                 />
               )}
             </View>
@@ -343,18 +281,11 @@ function statusText(ch: Channel) {
   return `${online} of ${ch.members.length} in reach`
 }
 
-function Shell(props: {
-  state: State
-  active: Channel | null
-  open: (id: string) => void
-  openSheet: (s: string) => void
-  mic: string
-  setMic: (m: any) => void
-  playing: { id: string | null; progress: number }
-  onplay: (id: string | null, p: number) => void
-}) {
+function Shell() {
   const t = useTheme()
-  const { state, active } = props
+  const channels = useChannels()
+  const active = useActiveChannel()
+  const profile = useProfile()!
   return (
     <SafeAreaView style={[styles.fill, styles.row]} edges={['top', 'bottom', 'left', 'right']}>
       <View style={[styles.sidebar, { borderColor: t.line, backgroundColor: t.surface2 }]}>
@@ -363,13 +294,13 @@ function Shell(props: {
           <Text style={[styles.brandText, { color: t.text }]}>Walkie Talkie</Text>
         </View>
         <Text style={[styles.sectionLabel, { color: t.text3 }]}>Channels</Text>
-        {state.channels.map((ch) => {
-          const unheard = ch.notes.filter((n) => !n.self && !n.heard && n.status === 'done').length
+        {channels.map((ch) => {
+          const unheard = unheardCount(ch)
           const selected = active && active.id === ch.id
           return (
             <Pressable
               key={ch.id}
-              onPress={() => props.open(ch.id)}
+              onPress={() => actions.open(ch.id)}
               style={[styles.channelRow, selected && { backgroundColor: t.lineStrong }]}
             >
               <Led status={ledFor(ch)} />
@@ -381,32 +312,24 @@ function Shell(props: {
           )
         })}
         <View style={{ height: 16 }} />
-        <Pressable style={styles.channelRow} onPress={() => props.openSheet('create')}>
+        <Pressable style={styles.channelRow} onPress={() => actions.openSheet('create')}>
           <Icon name='plus' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>New channel</Text>
         </Pressable>
-        <Pressable style={styles.channelRow} onPress={() => props.openSheet('join')}>
+        <Pressable style={styles.channelRow} onPress={() => actions.openSheet('join')}>
           <Icon name='link' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>Join with invite</Text>
         </Pressable>
         <View style={styles.fill} />
-        <Pressable style={styles.profile} onPress={() => props.openSheet('settings')}>
-          <Avatar name={state.profile!.name} />
-          <Text style={[styles.channelName, { color: t.text }]}>{state.profile!.name}</Text>
+        <Pressable style={styles.profile} onPress={() => actions.openSheet('settings')}>
+          <Avatar name={profile.name} />
+          <Text style={[styles.channelName, { color: t.text }]}>{profile.name}</Text>
           <Icon name='settings' color={t.text3} />
         </Pressable>
       </View>
       <View style={styles.fill}>
         {active ? (
-          <ChannelView
-            key={active.id}
-            channel={active}
-            mic={props.mic}
-            setMic={props.setMic}
-            openSheet={props.openSheet}
-            playing={props.playing}
-            onplay={props.onplay}
-          />
+          <ChannelView key={active.id} channel={active} />
         ) : (
           <View style={[styles.fill, styles.center, { padding: 32 }]}>
             <Handset size='small' status='idle' />
@@ -415,8 +338,12 @@ function Shell(props: {
               Start one for your crew, or join theirs with an invite.
             </Text>
             <View style={[styles.actions, { marginTop: 16 }]}>
-              <Button title='New channel' onPress={() => props.openSheet('create')} />
-              <Button title='Join with invite' secondary onPress={() => props.openSheet('join')} />
+              <Button title='New channel' onPress={() => actions.openSheet('create')} />
+              <Button
+                title='Join with invite'
+                secondary
+                onPress={() => actions.openSheet('join')}
+              />
             </View>
           </View>
         )}
@@ -425,16 +352,9 @@ function Shell(props: {
   )
 }
 
-function ChannelView(props: {
-  channel: Channel
-  mic: string
-  setMic: (m: any) => void
-  openSheet: (s: string) => void
-  playing: { id: string | null; progress: number }
-  onplay: (id: string | null, p: number) => void
-}) {
+function ChannelView({ channel }: { channel: Channel }) {
   const t = useTheme()
-  const { channel, playing } = props
+  const playing = usePlaying()
   const list = useRef<FlatList<Note>>(null)
   const live = channel.notes.find((n) => n.status === 'live' && !n.self)
   const unheard = channel.notes.filter((n) => !n.self && !n.heard && n.status === 'done')
@@ -453,13 +373,16 @@ function ChannelView(props: {
           <Pressable
             accessibilityLabel='Replay the conversation'
             onPress={() =>
-              channel.notes.filter((n) => n.ended).forEach((n) => play(channel.id, n, props.onplay))
+              actions.play(
+                channel.id,
+                channel.notes.filter((n) => n.ended)
+              )
             }
             style={styles.headerButton}
           >
             <Icon name='replay' size={22} color={t.text2} />
           </Pressable>
-          <Pressable onPress={() => props.openSheet('info')} style={styles.headerButton}>
+          <Pressable onPress={() => actions.openSheet('info')} style={styles.headerButton}>
             <Icon name='info' size={22} color={t.text2} />
           </Pressable>
         </View>
@@ -482,19 +405,14 @@ function ChannelView(props: {
         renderItem={({ item }) => (
           <NoteRow
             note={item}
-            progress={playing.id === item.id ? playing.progress : -1}
-            onPress={() =>
-              playing.id === item.id ? stopCurrent?.() : play(channel.id, item, props.onplay)
-            }
+            progress={playing && playing.id === item.id ? playing.progress : -1}
+            onPress={() => actions.toggle(channel.id, item)}
           />
         )}
       />
 
-      {unheard.length > 1 && playing.id === null && (
-        <Pressable
-          style={styles.catchUpWrap}
-          onPress={() => unheard.forEach((n) => play(channel.id, n, props.onplay))}
-        >
+      {unheard.length > 1 && playing === null && (
+        <Pressable style={styles.catchUpWrap} onPress={() => actions.play(channel.id, unheard)}>
           <Glass style={styles.catchUp}>
             <View style={styles.actions}>
               <Icon name='play' size={12} color={t.accentInk} />
@@ -506,7 +424,7 @@ function ChannelView(props: {
         </Pressable>
       )}
 
-      <Dock channel={channel} mic={props.mic} setMic={props.setMic} live={live} />
+      <Dock channel={channel} live={live} />
     </View>
   )
 }
@@ -596,71 +514,14 @@ function NoteRow({
 
 // The radio face with the talk key
 
-function Dock({
-  channel,
-  mic,
-  setMic,
-  live
-}: {
-  channel: Channel
-  mic: string
-  setMic: (m: any) => void
-  live?: Note
-}) {
+function Dock({ channel, live }: { channel: Channel; live?: Note }) {
   const t = useTheme()
-  const recorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    numberOfChannels: 1,
-    bitRate: 64000,
-    isMeteringEnabled: true
-  })
-  const [phase, setPhase] = useState<'idle' | 'recording' | 'short'>('idle')
-  const [elapsed, setElapsed] = useState(0)
-  const [level, setLevel] = useState(0)
-  const samples = useRef<number[]>([])
-  const startedAt = useRef(0)
-  const timer = useRef<any>(null)
+  const mic = useMic()
+  const { phase, elapsed, level } = useRecording()
 
-  const start = useCallback(async () => {
-    if (live) return
-    const { granted } = await requestRecordingPermissionsAsync()
-    if (!granted) {
-      setMic('denied')
-      return
-    }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)
-    setPhase('recording')
-    samples.current = []
-    startedAt.current = Date.now()
-    await recorder.prepareToRecordAsync()
-    recorder.record()
-    timer.current = setInterval(() => {
-      const status = recorder.getStatus()
-      const db = status.metering ?? -60
-      const l = Math.max(0, Math.min(1, (db + 60) / 60))
-      samples.current.push(l)
-      setLevel(l)
-      setElapsed(Date.now() - startedAt.current)
-    }, 80)
-  }, [recorder, live])
-
-  const stop = useCallback(async () => {
-    clearInterval(timer.current)
-    if (phase !== 'recording' && !recorder.isRecording) return
-    await recorder.stop()
-    const duration = Date.now() - startedAt.current
-    setLevel(0)
-    setElapsed(0)
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
-    if (duration < SHORTEST || !recorder.uri) {
-      setPhase('short')
-      setTimeout(() => setPhase('idle'), 1400)
-      return
-    }
-    setPhase('idle')
-    const bytes = await new File(recorder.uri).bytes()
-    backend.sendNote(channel.id, bytes, MIME, duration, bucket(samples.current, 48))
-  }, [recorder, phase, channel.id])
+  // Opening another channel unmounts this key mid-hold, so its release never
+  // comes: end the note here, on the channel it started on
+  useEffect(() => () => void actions.stopTalking(), [])
 
   let status = ledFor(channel)
   let readout = statusText(channel)
@@ -687,8 +548,8 @@ function Dock({
           <Led status={status} />
         </View>
         <Pressable
-          onPressIn={start}
-          onPressOut={stop}
+          onPressIn={() => actions.startTalking(channel.id)}
+          onPressOut={actions.stopTalking}
           disabled={!!live || mic === 'denied'}
           style={({ pressed }) => [
             styles.key,
@@ -721,19 +582,6 @@ function Dock({
   )
 }
 
-function bucket(samples: number[], n: number) {
-  if (samples.length === 0) return Array(n).fill(0.08)
-  const out = []
-  for (let i = 0; i < n; i++) {
-    const from = Math.floor((i / n) * samples.length)
-    const to = Math.max(from + 1, Math.floor(((i + 1) / n) * samples.length))
-    let peak = 0
-    for (let j = from; j < to && j < samples.length; j++) peak = Math.max(peak, samples[j])
-    out.push(Math.max(0.08, peak))
-  }
-  return out
-}
-
 // Sheets
 
 function SheetFrame({
@@ -757,28 +605,17 @@ function SheetFrame({
   )
 }
 
-function CreateSheet({
-  close,
-  open
-}: {
-  close: () => void
-  open: (id: string) => void
-  state: State
-}) {
+function CreateSheet({ close }: { close: () => void }) {
   const t = useTheme()
   const [name, setName] = useState('')
   const [phase, setPhase] = useState<'form' | 'creating' | 'done'>('form')
-  const [invite, setInvite] = useState('')
+  const [created, setCreated] = useState<string | null>(null)
 
   async function create() {
     setPhase('creating')
-    const id = await backend.create(name.trim())
-    open(id)
+    const { id } = await actions.createChannel(name.trim())
+    setCreated(id)
     setPhase('done')
-    setTimeout(() => {
-      // the state snapshot carrying the new channel arrives right after
-      setInvite('')
-    }, 0)
   }
 
   if (phase === 'done') {
@@ -787,7 +624,7 @@ function CreateSheet({
         <Text style={[styles.body, { color: t.text2 }]}>
           Send this invite to your crew. Anyone with it can join and hear the channel.
         </Text>
-        <InviteFor name={name.trim()} invite={invite} />
+        <InviteFor id={created} />
         <Button title='Done' onPress={close} />
       </SheetFrame>
     )
@@ -811,11 +648,9 @@ function CreateSheet({
   )
 }
 
-// The created channel's invite comes from the next state snapshot
-function InviteFor({ name }: { name: string; invite: string }) {
-  const [state, setState] = useState<State | null>(null)
-  useEffect(() => backend.subscribe(setState), [])
-  const channel = state?.channels.filter((c) => c.name === name).pop()
+// The created channel's invite comes with the next snapshot
+function InviteFor({ id }: { id: string | null }) {
+  const channel = useChannel(id)
   return channel ? <Invite code={channel.invite} /> : null
 }
 
@@ -840,7 +675,7 @@ function Invite({ code }: { code: string }) {
   )
 }
 
-function JoinSheet({ close, open }: { close: () => void; open: (id: string) => void }) {
+function JoinSheet({ close }: { close: () => void }) {
   const t = useTheme()
   const [code, setCode] = useState('')
   const [phase, setPhase] = useState<'form' | 'joining'>('form')
@@ -850,7 +685,7 @@ function JoinSheet({ close, open }: { close: () => void; open: (id: string) => v
     setError(null)
     setPhase('joining')
     try {
-      open(await backend.join(code.replace(/\s/g, '')))
+      await actions.joinChannel(code.replace(/\s/g, ''))
       close()
     } catch (err: any) {
       setError(err.message)
@@ -916,7 +751,7 @@ function InfoSheet({ channel, close }: { channel: Channel; close: () => void }) 
             title='Leave'
             danger
             onPress={() => {
-              backend.leave(channel.id)
+              actions.leaveChannel(channel.id)
               close()
             }}
           />
@@ -953,7 +788,7 @@ function SettingsSheet({ name, mic, close }: { name: string; mic: string; close:
         title='Save'
         disabled={!draft.trim()}
         onPress={() => {
-          backend.setProfile(draft.trim())
+          actions.rename(draft.trim())
           close()
         }}
       />
