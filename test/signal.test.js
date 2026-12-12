@@ -213,8 +213,9 @@ async function allMet(peers) {
   while (
     !peers.every(({ room }) => {
       let named = 0
-      for (const c of room.channels)
+      for (const c of room.channels) {
         if (c.paired && c.remote && room._memberIndex(c.remote) > 0) named++
+      }
       return named >= want
     })
   ) {
