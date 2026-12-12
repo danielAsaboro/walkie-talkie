@@ -220,16 +220,20 @@ export function playNote(note, onprogress, load = null) {
   if (!load) return playMurmur(note, onprogress)
   let inner = null
   let stopped = false
+  // Stop ends the note even while its audio is still loading from peers
+  let cancel
+  const cancelled = new Promise((resolve) => (cancel = resolve))
   const done = load().then((url) => {
     if (stopped) return
     inner = playUrl(url, onprogress)
     return inner.done
   })
   return {
-    done: done.catch(() => {}),
+    done: Promise.race([done.catch(() => {}), cancelled]),
     stop() {
       stopped = true
       if (inner) inner.stop()
+      cancel()
     }
   }
 }

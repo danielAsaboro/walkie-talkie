@@ -28,7 +28,7 @@ jobs:
       - run: npm test
       - run: npm run lint
 
-  # iPad app type check. Install scripts are skipped: bundling and linking
+  # iPad app type check and tests. Install scripts are skipped: bundling and linking
   # the worklet needs iOS tooling.
   mobile:
     runs-on: ubuntu-latest
@@ -45,6 +45,7 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - run: npx jest
 
   # Unsigned desktop builds for every OS, kept as run artifacts
   package:

@@ -15,7 +15,11 @@ export const MIME = 'audio/mp4'
 export const playNote: PlayNote = (note, onprogress, load) => {
   let stopped = false
   let finish: (() => void) | null = null
-  const done = (async () => {
+  // Stop ends the note even while its audio is still loading: the worklet
+  // fetches it block by block from peers, which can take many seconds
+  let cancel!: () => void
+  const cancelled = new Promise<void>((resolve) => (cancel = resolve))
+  const playing = (async () => {
     try {
       const { mime, bytes } = await load!()
       if (stopped) return
@@ -47,10 +51,11 @@ export const playNote: PlayNote = (note, onprogress, load) => {
     }
   })()
   return {
-    done,
+    done: Promise.race([playing, cancelled]),
     stop() {
       stopped = true
       finish?.()
+      cancel()
     }
   }
 }

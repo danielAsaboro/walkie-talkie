@@ -300,6 +300,9 @@ function Shell() {
           return (
             <Pressable
               key={ch.id}
+              accessibilityRole='button'
+              accessibilityLabel={unheard > 0 ? `${ch.name}, ${unheard} unheard` : ch.name}
+              accessibilityState={{ selected: !!selected }}
               onPress={() => actions.open(ch.id)}
               style={[styles.channelRow, selected && { backgroundColor: t.lineStrong }]}
             >
@@ -312,16 +315,29 @@ function Shell() {
           )
         })}
         <View style={{ height: 16 }} />
-        <Pressable style={styles.channelRow} onPress={() => actions.openSheet('create')}>
+        <Pressable
+          accessibilityRole='button'
+          style={styles.channelRow}
+          onPress={() => actions.openSheet('create')}
+        >
           <Icon name='plus' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>New channel</Text>
         </Pressable>
-        <Pressable style={styles.channelRow} onPress={() => actions.openSheet('join')}>
+        <Pressable
+          accessibilityRole='button'
+          style={styles.channelRow}
+          onPress={() => actions.openSheet('join')}
+        >
           <Icon name='link' color={t.text2} />
           <Text style={[styles.sideAction, { color: t.text2 }]}>Join with invite</Text>
         </Pressable>
         <View style={styles.fill} />
-        <Pressable style={styles.profile} onPress={() => actions.openSheet('settings')}>
+        <Pressable
+          accessibilityRole='button'
+          accessibilityLabel='Settings'
+          style={styles.profile}
+          onPress={() => actions.openSheet('settings')}
+        >
           <Avatar name={profile.name} />
           <Text style={[styles.channelName, { color: t.text }]}>{profile.name}</Text>
           <Icon name='settings' color={t.text3} />
@@ -363,7 +379,9 @@ function ChannelView({ channel }: { channel: Channel }) {
     <View style={styles.fill}>
       <View style={[styles.header, { borderColor: t.line }]}>
         <View>
-          <Text style={[styles.h3, { color: t.text }]}>{channel.name}</Text>
+          <Text accessibilityRole='header' style={[styles.h3, { color: t.text }]}>
+            {channel.name}
+          </Text>
           <View style={styles.statusRow}>
             <Led status={ledFor(channel)} />
             <Text style={[styles.small, { color: t.text2 }]}>{statusText(channel)}</Text>
@@ -371,6 +389,7 @@ function ChannelView({ channel }: { channel: Channel }) {
         </View>
         <View style={styles.row}>
           <Pressable
+            accessibilityRole='button'
             accessibilityLabel='Replay the conversation'
             onPress={() =>
               actions.play(
@@ -382,7 +401,12 @@ function ChannelView({ channel }: { channel: Channel }) {
           >
             <Icon name='replay' size={22} color={t.text2} />
           </Pressable>
-          <Pressable onPress={() => actions.openSheet('info')} style={styles.headerButton}>
+          <Pressable
+            accessibilityRole='button'
+            accessibilityLabel='Channel info'
+            onPress={() => actions.openSheet('info')}
+            style={styles.headerButton}
+          >
             <Icon name='info' size={22} color={t.text2} />
           </Pressable>
         </View>
@@ -412,7 +436,11 @@ function ChannelView({ channel }: { channel: Channel }) {
       />
 
       {unheard.length > 1 && playing === null && (
-        <Pressable style={styles.catchUpWrap} onPress={() => actions.play(channel.id, unheard)}>
+        <Pressable
+          accessibilityRole='button'
+          style={styles.catchUpWrap}
+          onPress={() => actions.play(channel.id, unheard)}
+        >
           <Glass style={styles.catchUp}>
             <View style={styles.actions}>
               <Icon name='play' size={12} color={t.accentInk} />
@@ -462,6 +490,8 @@ function NoteRow({
         <Text style={[styles.noteName, { color: t.text2 }]}>{note.name || 'Unknown'}</Text>
       )}
       <Pressable
+        accessibilityRole='button'
+        accessibilityLabel={`${progress >= 0 ? 'Stop' : 'Play'} ${note.self ? 'your note' : note.name || 'Unknown'}`}
         disabled={isLive || !note.ended}
         onPress={onPress}
         style={[
@@ -556,6 +586,7 @@ function Dock({ channel, live }: { channel: Channel; live?: Note }) {
             { backgroundColor: t.accent, opacity: live || mic === 'denied' ? 0.45 : 1 },
             (pressed || phase === 'recording') && { transform: [{ scale: 0.95 }] }
           ]}
+          accessibilityRole='button'
           accessibilityLabel='Hold to talk'
         >
           <Icon name='mic' size={26} color='#fff' />
@@ -835,6 +866,7 @@ function Button(props: {
   const filled = !props.secondary && !props.ghost
   return (
     <Pressable
+      accessibilityRole='button'
       disabled={props.disabled}
       onPress={props.onPress}
       style={({ pressed }) => [

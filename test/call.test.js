@@ -56,10 +56,11 @@ test('a call is accepted, negotiates over the wire and connects on both sides', 
   t.is(bayo.rtc.players.length, 1, "Ada's voice plays at Bayo's")
 
   // Stats every statsMs, into their own key
+  // Each step waits for a poll that read its report, not for wall-clock time
   aPc.stats = statsReport({ rtt: 0.042, bytesIn: 1000, bytesOut: 2000, received: 100 })
-  await sleep(FAST.statsMs * 1.5)
+  await polled(aPc)
   aPc.stats = statsReport({ rtt: 0.05, bytesIn: 6000, bytesOut: 7000, received: 190, lost: 10 })
-  await sleep(FAST.statsMs * 1.5)
+  await polled(aPc)
   const stats = ada.ui.getState().callStats
   t.is(stats.rtt, 50)
   t.ok(stats.kbpsIn > 0, 'inbound bitrate from the byte delta')
@@ -105,9 +106,9 @@ test('nobody answers: both sides time out', async (t) => {
   const { ada, bayo } = await pair(t)
   await ada.actions.call('a', BAYO)
   await flush()
-  await sleep(FAST.ringMs + 50)
-  t.is(ada.call().reason, 'no-answer')
-  t.is(bayo.call().reason, 'missed')
+  const [a, b] = await Promise.all([ended(ada), ended(bayo)])
+  t.is(a.reason, 'no-answer')
+  t.is(b.reason, 'missed')
 })
 
 test('a member who is away cannot be called, and one who drops while ringing is unreachable', async (t) => {
@@ -166,7 +167,7 @@ test('ICE restart: the caller restarts with a fresh offer and the call recovers'
   aPc.setState('disconnected')
   t.is(ada.call().phase, 'reconnecting')
   t.is(aPc.restarts, 0, 'waits a grace period first')
-  await sleep(FAST.graceMs + 20)
+  await until(() => aPc.restarts > 0)
   await flush()
   t.is(aPc.restarts, 1, 'restartIce')
   const offers = wire.sent.slice(before).filter((m) => m.kind === 'offer')
@@ -200,10 +201,9 @@ test('a call that cannot reconnect ends after the timeout', async (t) => {
   await connect(ada, bayo)
   ada.rtc.pcs[0].setState('failed')
   bayo.rtc.pcs[0].setState('failed')
-  await sleep(FAST.reconnectMs + 50)
-  await flush()
-  t.is(ada.call().reason, 'lost')
-  t.is(bayo.call().phase, 'ended')
+  const [a, b] = await Promise.all([ended(ada), ended(bayo)])
+  t.is(a.reason, 'lost')
+  t.is(b.phase, 'ended')
 })
 
 test('mute stops sending the microphone, and survives a device change', async (t) => {
@@ -535,6 +535,7 @@ class FakePeerConnection {
   }
 
   async getStats() {
+    this.polls = (this.polls || 0) + 1
     return this.stats
   }
 
@@ -601,6 +602,32 @@ function fakeAudio() {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Waits on events, not wall-clock time: a fixed sleep misses the short
+// "Call ended" window when the machine is busy (CI, other test runs)
+async function until(fn) {
+  while (!fn()) await sleep(2)
+}
+
+// Resolves with the call the moment it ends, before "Call ended" clears
+function ended(user) {
+  const now = user.call()
+  if (now?.phase === 'ended') return Promise.resolve(now)
+  return new Promise((resolve) => {
+    const off = user.ui.subscribe((s) => {
+      if (s.call?.phase !== 'ended') return
+      off()
+      resolve(s.call)
+    })
+  })
+}
+
+// Resolves once the stats loop has read the current report and stored it
+async function polled(pc) {
+  const start = pc.polls || 0
+  while ((pc.polls || 0) <= start) await sleep(5)
+  await flush()
+}
 
 // Let the wire and every queued promise run
 async function flush() {

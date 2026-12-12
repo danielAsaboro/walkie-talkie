@@ -6,6 +6,7 @@
   "scripts": {
     "sync": "rm -rf worklet/lib && cp -R ../workers/lib worklet/lib && cp ../renderer/mock.js src/mock.js && cp ../renderer/store.js src/store.js && cp ../renderer/call.js src/call.js",
     "typecheck": "npm run sync && tsc --noEmit",
+    "test": "npm run sync && jest",
     "bundle": "npm run sync && bare-pack --host ios-arm64 --host ios-arm64-simulator --host ios-x64-simulator --linked --out ./src/worklet.bundle.js ./worklet/main.js && npm run link",
     "ios": "npm run bundle && expo run:ios",
     "ios:device": "npm run bundle && expo run:ios --device",
@@ -48,10 +49,28 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@jest/globals": "29.7.0",
+    "@testing-library/react-native": "14.1.1",
     "@types/react": "~19.2.10",
     "bare-link": "^4.1.0",
     "bare-pack": "^2.0.0",
+    "jest": "29.7.0",
+    "jest-expo": "55.0.22",
+    "test-renderer": "1.2.0",
     "typescript": "~5.9.2"
+  },
+  "jest": {
+    "preset": "jest-expo",
+    "roots": [
+      "<rootDir>/test"
+    ],
+    "setupFiles": [
+      "<rootDir>/test/setup.ts"
+    ],
+    "moduleNameMapper": {
+      "^react-native-bare-kit$": "<rootDir>/test/fakes/bare-kit.ts",
+      "\\.bundle\\.js$": "<rootDir>/test/fakes/bundle.ts"
+    }
   },
   "imports": {
     "events": {
