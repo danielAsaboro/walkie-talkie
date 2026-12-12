@@ -69,7 +69,12 @@ jobs:
         run: npm run postinstall:mac
       - if: runner.os != 'macOS'
         run: npm run postinstall:all
-      - run: npx electron-forge make
+      - if: runner.os != 'Windows'
+        run: npx electron-forge make
+      # The configured MSIX maker always signs, and runners have no cert, so
+      # Windows builds a zip of the unsigned app instead.
+      - if: runner.os == 'Windows'
+        run: npx electron-forge make --targets @electron-forge/maker-zip
       - uses: actions/upload-artifact@v4
         with:
           name: walkie-talkie-${{ runner.os }}
