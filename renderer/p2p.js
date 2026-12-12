@@ -8,7 +8,9 @@ import { LivePlayer } from './audio.js'
 import { toBase64 } from './bytes.js'
 
 const listeners = new Set()
+const signalers = new Set() // call.js, for call-signal
 const live = new LivePlayer()
+let holding = false // a live call has the speakers: live notes wait
 const waiting = new Map()
 let reqs = 0
 
@@ -90,7 +92,10 @@ onWorker((message) => {
       return
     }
     case 'live-start':
-      if (message.channel === state().activeId) live.start(message.note)
+      if (!holding && message.channel === state().activeId) live.start(message.note)
+      return
+    case 'call-signal':
+      for (const fn of signalers) fn(message)
       return
     case 'live-chunk':
       live.push(message.id, message.data)
@@ -191,6 +196,21 @@ export const backend = {
 
   markHeard(channel, id) {
     send({ type: 'heard', channel, id })
+  },
+
+  // A live call's signalling, to and from one member over the channel's P2P
+  // connection (workers/lib/room.js `signal`)
+  call: {
+    send(channel, to, { call, kind, data }) {
+      send({ type: 'call-signal', channel, to, call, kind, data })
+    },
+    subscribe(fn) {
+      signalers.add(fn)
+      return () => signalers.delete(fn)
+    },
+    hold(on) {
+      holding = on
+    }
   },
 
   restart() {

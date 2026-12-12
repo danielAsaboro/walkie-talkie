@@ -1553,3 +1553,97 @@ img.avatar {
   flex-direction: column;
   gap: 2px;
 }
+
+/* Live call: a floating bar under the channel's title bar */
+.call {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 32px);
+  padding: 8px 8px 8px 10px;
+  border-radius: 16px;
+  transform: translateX(-50%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-edge),
+    inset 0 0 0 1px var(--line),
+    var(--shadow-sheet);
+  animation: call-in 220ms var(--ease);
+}
+@keyframes call-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+.call-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.call-text strong {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-phase {
+  display: flex;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.call.connected .call-phase > .mono:first-child {
+  color: var(--live);
+}
+.call.reconnecting .call-phase {
+  color: var(--queued);
+}
+.call-stats {
+  color: var(--text-3);
+}
+.call-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+.call .icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.call .icon-btn.on {
+  color: var(--danger);
+}
+.call .hang-up {
+  background: var(--danger);
+  color: #fff;
+}
+.call .hang-up svg {
+  transform: rotate(135deg);
+}
+.call .hang-up:hover {
+  background: var(--danger);
+  opacity: 0.9;
+}
+.call-device {
+  max-width: 132px;
+  height: 28px;
+  padding: 0 22px 0 8px;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.members .call-member:disabled {
+  opacity: 0.35;
+}

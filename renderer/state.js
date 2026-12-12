@@ -3,7 +3,16 @@
 // never select inline; a hook that builds an object compares it shallowly.
 
 import { Recorder, playNote } from './audio.js'
-import { createApp, selectActive, selectBoot, selectCounts } from './store.js'
+import { rtc } from './rtc.js'
+import {
+  createApp,
+  selectActive,
+  selectBoot,
+  selectCall,
+  selectCallDevices,
+  selectCallStats,
+  selectCounts
+} from './store.js'
 import { useStore, shallow } from './use-store.js'
 
 // The mock drives design review and the click-through; everything else talks
@@ -11,9 +20,17 @@ import { useStore, shallow } from './use-store.js'
 const useMock = new URLSearchParams(location.search).has('mock')
 export const { backend, SCENARIOS } = await import(useMock ? './mock.js' : './p2p.js')
 
-const app = createApp({ backend, playNote, recorder: new Recorder() })
+// Live calls need WebRTC and a backend that signals them; the mock has none
+const app = createApp({
+  backend,
+  playNote,
+  recorder: new Recorder(),
+  rtc: window.RTCPeerConnection ? rtc : null
+})
 
-export const { actions } = app
+export const { actions, canCall } = app
+
+if (canCall) rtc.onDeviceChange(() => actions.refreshDevices())
 
 // For the review capture and the console only; screens use the hooks
 export const storesForDebugging = { mirror: app.mirror, ui: app.ui }
@@ -35,3 +52,7 @@ export const useSheet = () => useStore(app.ui, (s) => s.sheet)
 export const useToast = () => useStore(app.ui, (s) => s.toast)
 export const usePlaying = () => useStore(app.ui, (s) => s.playing)
 export const useRecording = () => useStore(app.ui, (s) => s.recording)
+export const useCall = () => useStore(app.ui, selectCall)
+// Only the stats line reads this, so its 2 s tick redraws nothing else
+export const useCallStats = () => useStore(app.ui, selectCallStats)
+export const useCallDevices = () => useStore(app.ui, selectCallDevices)

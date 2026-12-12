@@ -9,14 +9,19 @@ import { waveform } from './mock.js'
 import { requestMicrophone } from './audio.js'
 import { Icon, Mark } from './icons.js'
 import { buildTrack, playTrack, toWav, formatClock as clock } from './replay.js'
-import { unheardCount } from './store.js'
+import { isCallActive, unheardCount } from './store.js'
+import { DEFAULT_STUN, rtc, setStun, stunSetting } from './rtc.js'
 // App state (state.js): the backend this window talks to, actions, and named hooks
 import {
   SCENARIOS,
   actions,
   backend,
+  canCall,
   storesForDebugging,
   useActiveChannel,
+  useCall,
+  useCallDevices,
+  useCallStats,
   useActiveId,
   useBoot,
   useChannels,
@@ -217,6 +222,7 @@ function Shell() {
           <button class="btn small" onClick=${actions.applyUpdate}>Restart to update</button>
         </div>`
       }
+      <${CallBar} />
       ${
         active
           ? html`<${Channel} key=${active.id} channel=${active} mic=${mic} demo=${demo} />`
@@ -625,6 +631,7 @@ function Delivery({ note }) {
 
 function Dock({ channel, mic, live, demo }) {
   const recording = useRecording()
+  const onCall = isCallActive(useCall())
   const [fake, setFake] = useState(demo ? { phase: 'recording', level: 0, elapsed: 0 } : null)
 
   // The review scenario fakes a held key with a moving level
@@ -672,6 +679,7 @@ function Dock({ channel, mic, live, demo }) {
     readout = formatClock(elapsed)
   }
   if (phase === 'short') readout = 'Hold the key a little longer'
+  if (onCall) readout = 'On a call'
 
   return html`<div class="dock">
     <${Radio}
@@ -680,11 +688,11 @@ function Dock({ channel, mic, live, demo }) {
       readout=${readout}
       level=${level}
       pressed=${phase === 'recording'}
-      disabled=${mic === 'denied' || !!live}
+      disabled=${mic === 'denied' || !!live || onCall}
       onDown=${start}
       onUp=${actions.stopTalking}
       hint=${
-        mic === 'denied'
+        mic === 'denied' || onCall
           ? null
           : phase === 'recording'
             ? 'Release to send'
@@ -764,6 +772,125 @@ function Avatar({ name, online, short, src }) {
   </span>`
 }
 
+// Live call (call.js): a floating bar over whichever channel is open
+
+const ENDED = {
+  'hung-up': 'Call ended',
+  'remote-hangup': 'Call ended',
+  declined: 'Declined',
+  busy: 'On another call',
+  'no-answer': 'No answer',
+  missed: 'Missed call',
+  lost: 'Connection lost',
+  failed: "Couldn't connect",
+  unreachable: 'Not in reach',
+  'no-mic': 'Microphone off'
+}
+
+const PHASE = {
+  ringing: 'Calling',
+  incoming: 'Calling you',
+  connecting: 'Connecting',
+  reconnecting: 'Reconnecting'
+}
+
+function CallBar() {
+  const call = useCall()
+  if (!call) return null
+  const up = call.phase === 'connected' || call.phase === 'reconnecting'
+  return html`<div class=${'call glass ' + call.phase} role="status" data-phase=${call.phase}>
+    <${Avatar} name=${call.name} />
+    <div class="call-text">
+      <strong>${call.name}</strong>
+      <span class="call-phase">
+        ${
+          call.phase === 'ended'
+            ? ENDED[call.reason] || 'Call ended'
+            : call.phase === 'connected'
+              ? html`<${CallClock} since=${call.connectedAt} />`
+              : PHASE[call.phase]
+        }
+        ${up && html`<${CallStatsLine} />`}
+      </span>
+    </div>
+    ${
+      call.phase === 'incoming'
+        ? html`<div class="call-actions">
+            <button class="btn small danger" onClick=${actions.declineCall}>Decline</button>
+            <button class="btn small primary" onClick=${actions.acceptCall}>Accept</button>
+          </div>`
+        : call.phase !== 'ended' &&
+          html`<div class="call-actions">
+            ${up && html`<${DevicePicker} call=${call} />`}
+            <button
+              class=${'icon-btn' + (call.muted ? ' on' : '')}
+              title=${call.muted ? 'Unmute' : 'Mute'}
+              aria-pressed=${call.muted}
+              disabled=${call.phase === 'ringing'}
+              onClick=${actions.toggleMute}
+            >
+              <${Icon} name=${call.muted ? 'micOff' : 'mic'} size=${18} />
+            </button>
+            <button class="icon-btn hang-up" title="Hang up" onClick=${actions.hangUp}>
+              <${Icon} name="phone" size=${18} />
+            </button>
+          </div>`
+    }
+  </div>`
+}
+
+// Ticks on its own, so the rest of the bar doesn't redraw every second
+function CallClock({ since }) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000))
+  return html`<span class="mono">${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}</span>`
+}
+
+// getStats() every 2 s; the only component that reads callStats
+function CallStatsLine() {
+  const stats = useCallStats()
+  if (!stats) return null
+  const parts = []
+  if (stats.rtt !== null) parts.push(`${stats.rtt} ms`)
+  parts.push(`${stats.loss}% loss`)
+  if (stats.kbpsIn !== null) parts.push(`${stats.kbpsIn} kbps`)
+  return html`<span class="call-stats mono">${parts.join(' · ')}</span>`
+}
+
+function DevicePicker({ call }) {
+  const devices = useCallDevices()
+  if (!devices) return null
+  return html`
+    ${
+      devices.inputs.length > 1 &&
+      html`<select
+        class="call-device"
+        title="Microphone"
+        value=${call.input || devices.inputs[0].id}
+        onChange=${(e) => actions.pickInput(e.target.value)}
+      >
+        ${devices.inputs.map((d) => html`<option value=${d.id}>${d.label}</option>`)}
+      </select>`
+    }
+    ${
+      rtc.canPickOutput &&
+      devices.outputs.length > 1 &&
+      html`<select
+        class="call-device"
+        title="Speaker"
+        value=${call.output || devices.outputs[0].id}
+        onChange=${(e) => actions.pickOutput(e.target.value)}
+      >
+        ${devices.outputs.map((d) => html`<option value=${d.id}>${d.label}</option>`)}
+      </select>`
+    }
+  `
+}
+
 // Sheets
 
 function Sheet({ kind, close }) {
@@ -815,6 +942,7 @@ function CreateSheet({ close }) {
         disabled=${phase === 'creating'}
       />
     </label>
+    ${canCall && html`<${CallSettings} />`}
     <div class="actions end">
       <button type="button" class="btn ghost" onClick=${close}>Cancel</button>
       <button class="btn primary" disabled=${!name.trim() || phase === 'creating'}>
@@ -864,6 +992,7 @@ function JoinSheet({ close }) {
       </div>
       ${error && html`<em class="field-error">${error}</em>`}
     </label>
+    ${canCall && html`<${CallSettings} />`}
     <div class="actions end">
       <button type="button" class="btn ghost" onClick=${close}>Cancel</button>
       <button class="btn primary" disabled=${!code || phase === 'joining'}>
@@ -893,6 +1022,7 @@ function InviteCode({ code, label = 'Copy invite' }) {
 
 function InfoSheet({ channel, close }) {
   const avatar = useProfile()?.avatar
+  const onCall = isCallActive(useCall())
   const [leaving, setLeaving] = useState(false)
   return html`<div class="sheet-body">
     <h2>${channel.name}</h2>
@@ -923,6 +1053,17 @@ function InfoSheet({ channel, close }) {
                 ><${Led} status=${m.online ? 'live' : 'offline'} />
                 ${m.online ? 'In reach' : 'Away'}</span
               >
+              ${
+                canCall &&
+                html`<button
+                  class="icon-btn call-member"
+                  title=${'Call ' + m.name}
+                  disabled=${!m.online || onCall}
+                  onClick=${() => (actions.call(channel.id, m.id), close())}
+                >
+                  <${Icon} name="phone" size=${16} />
+                </button>`
+              }
             </li>`
         )}
         ${channel.members.length === 0 && html`<li class="muted">Nobody else has joined yet</li>`}
@@ -1023,11 +1164,36 @@ function SettingsSheet({ close }) {
         }
       </div>`
     }
+    ${canCall && html`<${CallSettings} />`}
     <div class="actions end">
       <button type="button" class="btn ghost" onClick=${close}>Cancel</button>
       <button class="btn primary" disabled=${!name.trim()}>Save</button>
     </div>
   </form>`
+}
+
+// STUN finds this device's public address for a call. LAN only skips it:
+// calls then connect on the same network only.
+function CallSettings() {
+  const [stun, setLocal] = useState(stunSetting)
+  const off = stun.value === 'off'
+  const flip = () => {
+    const value = off ? DEFAULT_STUN : 'off'
+    setStun(value)
+    setLocal(stunSetting())
+  }
+  return html`<div class="local-net">
+    <div>
+      <strong>Calls</strong>
+      <span class="muted mono">${off ? 'LAN only' : stun.value.replace(/^stuns?:/, '')}</span>
+    </div>
+    ${
+      !stun.forced &&
+      html`<button type="button" class="btn small" onClick=${flip}>
+        ${off ? 'Use STUN' : 'LAN only'}
+      </button>`
+    }
+  </div>`
 }
 
 // The photo is shrunk to 128px before it goes into the profile Hyperdrive
