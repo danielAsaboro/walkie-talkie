@@ -236,6 +236,45 @@ test('notes, heard flags and waveforms survive a restart', async (t) => {
   await store.close()
 })
 
+test('a second channel pairs over a connection two devices already share', async (t) => {
+  const testnet = await createTestnet(3, t.teardown)
+  const devices = []
+  for (let i = 0; i < 2; i++) {
+    const store = new Corestore(await t.tmp())
+    const swarm = new Hyperswarm({ bootstrap: testnet.bootstrap })
+    swarm.on('connection', (conn) => store.replicate(conn))
+    const rooms = []
+    t.teardown(
+      async () => {
+        for (const room of rooms) await room.close()
+        await swarm.destroy()
+        await store.close()
+      },
+      { order: 0 }
+    )
+    devices.push({
+      async open(invite, name) {
+        const room = new Room(store.session(), swarm, { invite, name })
+        rooms.push(room)
+        await room.ready()
+        return room
+      }
+    })
+  }
+  const [a, b] = devices
+  const first = Room.create()
+  const second = Room.create()
+  await connected(await a.open(first, 'Ada'), await b.open(first, 'Bayo'))
+
+  // Ada opens the second channel while Bayo hasn't yet, then Bayo does
+  const a2 = await a.open(second, 'Ada')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const b2 = await b.open(second, 'Bayo')
+  await connected(a2, b2)
+  t.is(a2.peers, 1)
+  t.is(b2.peers, 1)
+})
+
 test('outsiders cannot read the voice log', async (t) => {
   const testnet = await createTestnet(3, t.teardown)
   const invite = Room.create()

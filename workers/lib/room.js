@@ -9,6 +9,7 @@ const { Bitset, RowList, NoteTable, WAVE } = require('./table')
 
 const [TOPIC, ENCRYPTION, STORAGE] = crypto.namespace('walkie-talkie', 3)
 const CARRY = 'carry-'
+const PROTOCOL = 'walkie-talkie/members'
 const NOBODY = b4a.alloc(32) // the "own log" a courier announces: none
 
 // A note newer than this is played as it arrives. Older ones wait in the list.
@@ -108,6 +109,7 @@ class Room extends ReadyResource {
     this._talk = null
     this._appending = Promise.resolve()
     this._onconnection = this._attach.bind(this)
+    this._muxes = new Set() // connections we answer members channel opens on
     this._delivery = null
   }
 
@@ -253,6 +255,8 @@ class Room extends ReadyResource {
     for (const swarm of this.swarms) swarm.removeListener('connection', this._onconnection)
     await Promise.all(this.discoveries.map((d) => d.destroy().catch(() => {})))
     for (const peer of this.dialled) this.swarm.leavePeer(b4a.from(peer, 'hex'))
+    for (const mux of this._muxes) mux.unpair({ protocol: PROTOCOL, id: this.topic })
+    this._muxes.clear()
     for (const channel of this.channels) channel.close()
     for (const member of this.members) if (member.stream) member.stream.destroy()
     await this._appending
@@ -548,8 +552,16 @@ class Room extends ReadyResource {
   // Each message names the sender's own log, which is how we know who is online.
   _attach(conn) {
     const mux = Protomux.from(conn)
+    // Two devices share one connection across all their channels. Protomux
+    // rejects an open nobody is waiting for, so a channel one side joins
+    // after the connection exists would never pair; pair() answers it.
+    if (!this._muxes.has(mux)) {
+      this._muxes.add(mux)
+      mux.pair({ protocol: PROTOCOL, id: this.topic }, () => this._attach(conn))
+      conn.once('close', () => this._muxes.delete(mux))
+    }
     const channel = mux.createChannel({
-      protocol: 'walkie-talkie/members',
+      protocol: PROTOCOL,
       id: this.topic,
       onopen: () => {
         channel.paired = true
