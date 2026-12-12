@@ -79,36 +79,40 @@ export function reduceCall(call, event) {
   }
 }
 
-// RTT, packet loss and bitrate from one getStats() report and the sample
-// before it. Bitrates and loss are over the interval between the two.
+// RTT, packet loss, bitrate and audio levels from one getStats() report and
+// the sample before it. Bitrates, loss and levels are over the interval
+// between the two; a level is the RMS of what was sent (`level`) or received
+// (`inLevel`) from totalAudioEnergy, so a muted microphone reads 0.
 export function readStats(report, previous, at) {
   let rtt = null
-  let lost = 0
-  let received = 0
-  let bytesIn = 0
-  let bytesOut = 0
-  let level = null
-  let inLevel = null
+  const n = { lost: 0, received: 0, bytesIn: 0, bytesOut: 0, eOut: 0, dOut: 0, eIn: 0, dIn: 0 }
   report.forEach((r) => {
     if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
       if (typeof r.currentRoundTripTime === 'number') rtt = r.currentRoundTripTime
     } else if (r.type === 'inbound-rtp' && r.kind === 'audio') {
-      lost += r.packetsLost || 0
-      received += r.packetsReceived || 0
-      bytesIn += r.bytesReceived || 0
-      if (typeof r.audioLevel === 'number') inLevel = r.audioLevel
+      n.lost += r.packetsLost || 0
+      n.received += r.packetsReceived || 0
+      n.bytesIn += r.bytesReceived || 0
+      n.eIn += r.totalAudioEnergy || 0
+      n.dIn += r.totalSamplesDuration || 0
     } else if (r.type === 'outbound-rtp' && r.kind === 'audio') {
-      bytesOut += r.bytesSent || 0
+      n.bytesOut += r.bytesSent || 0
     } else if (r.type === 'media-source' && r.kind === 'audio') {
-      if (typeof r.audioLevel === 'number') level = r.audioLevel
+      n.eOut += r.totalAudioEnergy || 0
+      n.dOut += r.totalSamplesDuration || 0
     }
   })
-  const sample = { at, lost, received, bytesIn, bytesOut }
-  const seconds = previous ? (at - previous.at) / 1000 : 0
-  const kbps = (now, before) =>
-    seconds > 0 ? Math.max(0, Math.round(((now - before) * 8) / seconds / 1000)) : null
-  const newLost = previous ? lost - previous.lost : lost
-  const newReceived = previous ? received - previous.received : received
+  const sample = { at, ...n }
+  const p = previous
+  const seconds = p ? (at - p.at) / 1000 : 0
+  const kbps = (key) =>
+    p && seconds > 0 ? Math.max(0, Math.round(((n[key] - p[key]) * 8) / seconds / 1000)) : null
+  const rms = (e, d) => {
+    if (!p || n[d] - p[d] <= 0) return null
+    return Math.round(Math.sqrt(Math.max(0, n[e] - p[e]) / (n[d] - p[d])) * 1000) / 1000
+  }
+  const newLost = p ? n.lost - p.lost : n.lost
+  const newReceived = p ? n.received - p.received : n.received
   return {
     sample,
     stats: {
@@ -117,11 +121,11 @@ export function readStats(report, previous, at) {
         newLost + newReceived > 0
           ? Math.round((Math.max(0, newLost) / (newLost + newReceived)) * 1000) / 10
           : 0,
-      kbpsIn: previous ? kbps(bytesIn, previous.bytesIn) : null,
-      kbpsOut: previous ? kbps(bytesOut, previous.bytesOut) : null,
-      bytesIn,
-      level,
-      inLevel
+      kbpsIn: kbps('bytesIn'),
+      kbpsOut: kbps('bytesOut'),
+      bytesIn: n.bytesIn,
+      level: rms('eOut', 'dOut'),
+      inLevel: rms('eIn', 'dIn')
     }
   }
 }

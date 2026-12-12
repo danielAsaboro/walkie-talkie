@@ -64,6 +64,7 @@ test('a call is accepted, negotiates over the wire and connects on both sides', 
   t.is(stats.rtt, 50)
   t.ok(stats.kbpsIn > 0, 'inbound bitrate from the byte delta')
   t.is(stats.loss, 10, '10 lost of 100 in the interval')
+  t.is(stats.level, 0.5, 'RMS of what was sent over the interval')
 
   await ada.actions.hangUp()
   await flush()
@@ -553,7 +554,18 @@ class FakePeerConnection {
 }
 
 function statsReport({ rtt, bytesIn, bytesOut, received, lost = 0 }) {
+  // Energy grows by 0.25 per second of samples: an RMS level of 0.5
+  const seconds = bytesIn / 1000
   return new Map([
+    [
+      'm',
+      {
+        type: 'media-source',
+        kind: 'audio',
+        totalAudioEnergy: seconds * 0.25,
+        totalSamplesDuration: seconds
+      }
+    ],
     [
       'p',
       { type: 'candidate-pair', nominated: true, state: 'succeeded', currentRoundTripTime: rtt }
